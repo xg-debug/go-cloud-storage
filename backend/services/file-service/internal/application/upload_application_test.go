@@ -162,6 +162,8 @@ type fakeStorage struct {
 	sha256            string
 	thumbnailURL      string
 	generateObjectKey string
+	presignedPartURL  string
+	presignedPart     int
 }
 
 func (f *fakeStorage) UploadFromStream(context.Context, int, io.Reader, string, int64, string, string) (*ports.StoredObject, error) {
@@ -221,6 +223,13 @@ func (f *fakeStorage) PresignStoredObjectURL(context.Context, string, time.Durat
 }
 func (f *fakeStorage) PresignedDownloadURL(context.Context, string, string, time.Duration) (string, error) {
 	return "", nil
+}
+func (f *fakeStorage) PresignedUploadPartURL(_ context.Context, _ string, _ string, partNumber int, _ time.Duration) (string, error) {
+	f.presignedPart = partNumber
+	if f.presignedPartURL == "" {
+		return "https://objects.example/upload-part", nil
+	}
+	return f.presignedPartURL, nil
 }
 func (f *fakeStorage) DeleteFile(context.Context, string) error { f.deleteCalls++; return nil }
 func (f *fakeStorage) DeleteObjectWithThumbnail(_ context.Context, key string) error {
@@ -358,6 +367,47 @@ func TestUploadChunkExpiredSessionAbortsAndDeletes(t *testing.T) {
 	}
 }
 
+func TestDirectChunkUploadSignsAndConfirmsWithoutProxyingBytes(t *testing.T) {
+	const mb = int64(1024 * 1024)
+	hash := strings.Repeat("a", 64)
+	sessions := newFakeSessionStore()
+	sessions.sessions[sessionMapKey(1, hash)] = &fileports.UploadSession{
+		UserID: 1, FileHash: hash, UploadID: "u1", ObjectKey: "obj", FileName: "a.txt",
+		FileSize: 6 * mb, ChunkSize: 5 * mb, TotalChunks: 2, ExpiresAt: time.Now().Add(time.Hour),
+		Parts: map[int]fileports.UploadPartState{},
+	}
+	storage := &fakeStorage{}
+	app := newUploadTestApp(&fakeUploadFileRepo{}, &fakeUploadQuotaRepo{available: 100 * mb}, &fakeTxManager{}, sessions, storage, &fakeEventBus{})
+
+	part, err := app.PrepareDirectChunkUpload(context.Background(), 1, hash, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if part.URL == "" || part.ExpiresInSeconds != 900 || storage.presignedPart != 2 || storage.uploadPart != nil {
+		t.Fatalf("part=%+v signedPart=%d proxied=%+v", part, storage.presignedPart, storage.uploadPart)
+	}
+	if err = app.ConfirmDirectChunkUpload(context.Background(), 1, hash, 1, `"etag-value"`, mb, ""); err != nil {
+		t.Fatal(err)
+	}
+	if len(sessions.savedParts) != 1 || sessions.savedParts[0].ETag != "etag-value" || sessions.savedParts[0].Size != mb {
+		t.Fatalf("saved parts = %+v", sessions.savedParts)
+	}
+}
+
+func TestDirectChunkUploadRejectsWrongSizeAndOtherUser(t *testing.T) {
+	const mb = int64(1024 * 1024)
+	hash := strings.Repeat("b", 64)
+	sessions := newFakeSessionStore()
+	sessions.sessions[sessionMapKey(1, hash)] = &fileports.UploadSession{UserID: 1, FileHash: hash, UploadID: "u1", ObjectKey: "obj", FileSize: mb, ChunkSize: 10 * mb, TotalChunks: 1, ExpiresAt: time.Now().Add(time.Hour), Parts: map[int]fileports.UploadPartState{}}
+	app := newUploadTestApp(&fakeUploadFileRepo{}, &fakeUploadQuotaRepo{}, &fakeTxManager{}, sessions, &fakeStorage{}, &fakeEventBus{})
+	if _, err := app.PrepareDirectChunkUpload(context.Background(), 2, hash, 0); err == nil {
+		t.Fatal("another user obtained a signed upload URL")
+	}
+	if err := app.ConfirmDirectChunkUpload(context.Background(), 1, hash, 0, "etag", mb-1, ""); err == nil {
+		t.Fatal("wrong part size was accepted")
+	}
+}
+
 func TestMergeChunksRespectsDistributedLock(t *testing.T) {
 	sessions := newFakeSessionStore()
 	sessions.lockResult = false
@@ -410,6 +460,7 @@ var _ fileports.UploadQuotaRepository = (*fakeUploadQuotaRepo)(nil)
 var _ ports.TransactionManager = (*fakeTxManager)(nil)
 var _ fileports.UploadSessionStore = (*fakeSessionStore)(nil)
 var _ ports.Storage = (*fakeStorage)(nil)
+var _ ports.MultipartUploadSigner = (*fakeStorage)(nil)
 var _ ports.EventBus = (*fakeEventBus)(nil)
 
 func TestInstantUploadRejectsSourcePurgedAfterLookup(t *testing.T) {

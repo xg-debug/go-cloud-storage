@@ -1,0 +1,38 @@
+{
+  "before": {
+    "timestamp": 1792459163.329654,
+    "mysql": {
+      "Aborted_connects": 0,
+      "Connection_errors_max_connections": 0,
+      "Connections": 108579,
+      "Max_used_connections": 23,
+      "Threads_connected": 9,
+      "Threads_running": 2
+    }
+  },
+  "previous_pool": {
+    "maxOpenConns": 10,
+    "maxIdleConns": 3
+  },
+  "applied_pool": {
+    "user": {
+      "max_open": 10,
+      "max_idle": 10
+    },
+    "other_services": {
+      "max_open": 10,
+      "max_idle": 3
+    }
+  },
+  "after_restart": {
+    "timestamp": 1792459164.4548202,
+    "mysql": {
+      "Aborted_connects": 0,
+      "Connection_errors_max_connections": 0,
+      "Connections": 108581,
+      "Max_used_connections": 23,
+      "Threads_connected": 7,
+      "Threads_running": 2
+    }
+  }
+}

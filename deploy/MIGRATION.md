@@ -43,3 +43,19 @@
 ## 服务目录重组的升级
 
 本次源码边界改造保持现有表名、字段、内部协议与公开 API 路径。已使用四个拆分库的环境只需按新入口重新构建七个镜像；不应重新导入数据或删除现有卷。网关构建目标由 `./cmd/gateway` 改为 `./gateway/cmd/server`，其他服务入口路径保持不变。
+
+### 2026-10-21 用户服务增量迁移
+
+在部署新版用户服务前，以迁移账号连接用户库执行 `deploy/migrations/20261021_avatar_deletion.sql`，增加头像异步删除任务表。已有数据不需要搬迁；运行账号需该表 SELECT/INSERT/UPDATE/DELETE 权限。开发 AutoMigrate 同步支持。回退代码可保留表和队列，禁止在尚有任务时删除表。对象对账只读账号还需读取此表。
+
+### 2026-12-02 密码重置邮件任务
+
+在部署包含持久化密码重置邮件的用户服务前，以迁移账号连接用户库执行 `deploy/migrations/20261027_reset_email_job.sql`。运行账号需该表 SELECT/INSERT/UPDATE/DELETE 权限；开发环境 AutoMigrate 自动建表。部署前先确认 SMTP 地址、端口、发件地址和凭据有效，587 端口必须支持 STARTTLS。
+
+回退应用前应停止新用户服务并检查 `reset_email_job`：旧版本不会消费这些任务。需要回退时保留表和关联的 `password_reset_token`，待恢复新版 worker 后继续；不要为了回退删除尚未发送的任务。`failed=true` 表示重试预算耗尽，需要运维修复 SMTP 后人工重新安排任务，不能创建新的明文令牌副本。
+
+### 2026-12-03 AI 索引服务
+
+全新数据卷由 `init-services.sh` 创建 `cloudbox_ai` 和独立账号。已有 MySQL 数据卷不会重新执行初始化脚本：先由管理员创建数据库与最小权限账号，再以迁移账号在 AI 库执行 `deploy/migrations/20261203_ai_index.sql`。AI Worker 还需要独立的 Qdrant 持久卷；启用前应确认快照、恢复与容量策略。
+
+AI 索引是派生数据，不迁移旧单体业务表。启用后由新上传事件或受保护的手动重建接口逐步生成；不要把历史文件伪造成已索引。回退时先停止 AI API/Worker 和相关网关路由，保留 `cloudbox_ai`、Qdrant 数据及尚未完成的删除任务，现有上传、下载、分享和回收站不依赖 AI 服务。

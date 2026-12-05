@@ -50,6 +50,14 @@ type chunkUploadCancelRequest struct {
 	FileHash string `json:"fileHash" binding:"required"`
 }
 
+type chunkUploadPartRequest struct {
+	FileHash   string `json:"fileHash" binding:"required"`
+	ChunkIndex int    `json:"chunkIndex"`
+	ETag       string `json:"etag"`
+	ChunkSize  int64  `json:"chunkSize"`
+	ChunkHash  string `json:"chunkHash"`
+}
+
 func (c *UploadController) UploadFile(ctx *gin.Context) {
 	userID := ctx.GetInt("userId")
 	fileHash := ctx.PostForm("fileHash")
@@ -182,6 +190,35 @@ func (c *UploadController) ChunkUploadPart(ctx *gin.Context) {
 		return
 	}
 	utils.Success(ctx, gin.H{"chunkIndex": chunkIndex, "status": "uploaded"})
+}
+
+func (c *UploadController) PrepareDirectChunkUpload(ctx *gin.Context) {
+	var req chunkUploadPartRequest
+	if err := ctx.ShouldBindJSON(&req); err != nil || !isSHA256Hex(req.FileHash) || req.ChunkIndex < 0 {
+		utils.Fail(ctx, http.StatusBadRequest, "无效的分片签名参数")
+		return
+	}
+	part, err := c.upload.PrepareDirectChunkUpload(ctx.Request.Context(), ctx.GetInt("userId"), req.FileHash, req.ChunkIndex)
+	if err != nil {
+		slog.Error("签发分片上传地址失败", "error", err)
+		utils.Fail(ctx, http.StatusBadRequest, "签发分片上传地址失败")
+		return
+	}
+	utils.Success(ctx, part)
+}
+
+func (c *UploadController) ConfirmDirectChunkUpload(ctx *gin.Context) {
+	var req chunkUploadPartRequest
+	if err := ctx.ShouldBindJSON(&req); err != nil || !isSHA256Hex(req.FileHash) || req.ChunkIndex < 0 || req.ChunkSize <= 0 || strings.TrimSpace(req.ETag) == "" {
+		utils.Fail(ctx, http.StatusBadRequest, "无效的分片确认参数")
+		return
+	}
+	if err := c.upload.ConfirmDirectChunkUpload(ctx.Request.Context(), ctx.GetInt("userId"), req.FileHash, req.ChunkIndex, req.ETag, req.ChunkSize, req.ChunkHash); err != nil {
+		slog.Error("确认分片上传失败", "error", err)
+		utils.Fail(ctx, http.StatusBadRequest, "确认分片上传失败")
+		return
+	}
+	utils.Success(ctx, gin.H{"chunkIndex": req.ChunkIndex, "status": "uploaded"})
 }
 
 func (c *UploadController) ChunkUploadMerge(ctx *gin.Context) {

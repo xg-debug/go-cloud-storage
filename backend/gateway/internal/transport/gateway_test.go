@@ -95,3 +95,27 @@ func TestProxyStreamsSSEBeforeUpstreamCloses(t *testing.T) {
 		t.Fatal(string(data))
 	}
 }
+
+func TestAIRoutesAreOptionalAndPrivateRoutesStayHidden(t *testing.T) {
+	if got := RouteService("/ai/search"); got != "ai" {
+		t.Fatalf("AI route owner = %q", got)
+	}
+	handler, err := NewServices(map[string]string{
+		"auth": "http://127.0.0.1:1", "user": "http://127.0.0.1:1",
+		"file": "http://127.0.0.1:1", "share": "http://127.0.0.1:1",
+		"notification": "http://127.0.0.1:1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := httptest.NewRecorder()
+	handler.ServeHTTP(res, httptest.NewRequest(http.MethodPost, "/api/ai/search", nil))
+	if res.Code != http.StatusServiceUnavailable {
+		t.Fatalf("unconfigured AI upstream returned %d", res.Code)
+	}
+	res = httptest.NewRecorder()
+	handler.ServeHTTP(res, httptest.NewRequest(http.MethodPost, "/internal/ai/v1/reindex", nil))
+	if res.Code != http.StatusNotFound {
+		t.Fatalf("internal AI route exposed with status %d", res.Code)
+	}
+}

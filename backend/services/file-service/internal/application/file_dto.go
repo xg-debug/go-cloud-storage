@@ -35,3 +35,8 @@ type ChunkUploadProgress struct {
 	UploadedChunks []int  `json:"uploadedChunks"`
 	UploadedCount  int    `json:"uploadedCount,omitempty"`
 }
+
+type DirectUploadPart struct {
+	URL              string `json:"url"`
+	ExpiresInSeconds int64  `json:"expiresInSeconds"`
+}

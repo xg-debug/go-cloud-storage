@@ -1,0 +1,107 @@
+[
+  {
+    "mode": "identity",
+    "requests": 167059,
+    "requested_duration_seconds": 60.0,
+    "workload": "closed-loop; fresh urllib HTTP connection per request",
+    "qps_unit": "successful requests/s",
+    "error_rate": 0.0,
+    "error_counts": {},
+    "attempt_qps": 2784.0503471469096,
+    "success": 167059,
+    "errors": 0,
+    "concurrency": 20,
+    "elapsed_seconds": 60.00573954102583,
+    "qps": 2784.0503471469096,
+    "throughput_mib_s": 0.9823786053126874,
+    "bytes_total": 61811830,
+    "latency_ms": {
+      "avg": 7.181480591994736,
+      "p50": 6.587792187929153,
+      "p95": 11.56724989414215,
+      "p99": 17.424667021259665,
+      "max": 85.13579098507762
+    },
+    "success_latency_ms": {
+      "p50": 6.587792187929153,
+      "p95": 11.56724989414215,
+      "p99": 17.424667021259665
+    },
+    "process_monitor": {},
+    "case": "identity-c20-r1",
+    "round": 1,
+    "client_cpu_percent": 88.27294423025198
+  },
+  {
+    "mode": "identity",
+    "requests": 181845,
+    "requested_duration_seconds": 60.0,
+    "workload": "closed-loop; fresh urllib HTTP connection per request",
+    "qps_unit": "successful requests/s",
+    "error_rate": 0.0,
+    "error_counts": {},
+    "attempt_qps": 3030.3341350137666,
+    "success": 181845,
+    "errors": 0,
+    "concurrency": 50,
+    "elapsed_seconds": 60.00823404220864,
+    "qps": 3030.3341350137666,
+    "throughput_mib_s": 1.069282178835958,
+    "bytes_total": 67282650,
+    "latency_ms": {
+      "avg": 16.48442610366066,
+      "p50": 15.152958920225501,
+      "p95": 27.860624948516488,
+      "p99": 39.241750026121736,
+      "max": 203.7335829809308
+    },
+    "success_latency_ms": {
+      "p50": 15.152958920225501,
+      "p95": 27.860624948516488,
+      "p99": 39.241750026121736
+    },
+    "process_monitor": {},
+    "case": "identity-c50-r1",
+    "round": 1,
+    "client_cpu_percent": 105.64522687904561
+  },
+  {
+    "mode": "identity",
+    "requests": 796611,
+    "requested_duration_seconds": 120.0,
+    "workload": "closed-loop; fresh urllib HTTP connection per request",
+    "qps_unit": "successful requests/s",
+    "error_rate": 0.7293471970635605,
+    "error_counts": {
+      "HTTP_503": 4,
+      "RemoteDisconnected: Remote end closed connection without response": 4519,
+      "RuntimeError: \u7528\u6237\u4e0d\u5b58\u5728": 16,
+      "URLError: <urlopen error [Errno 61] Connection refused>": 576455,
+      "URLError: <urlopen error [Errno 22] Invalid argument>": 12
+    },
+    "attempt_qps": 6638.253802200887,
+    "success": 215605,
+    "errors": 581006,
+    "concurrency": 50,
+    "elapsed_seconds": 120.00309474999085,
+    "qps": 1796.6619981691467,
+    "throughput_mib_s": 0.6339601973540282,
+    "bytes_total": 79772711,
+    "latency_ms": {
+      "avg": 7.529877046421323,
+      "p50": 4.348874790593982,
+      "p95": 22.192917065694928,
+      "p99": 31.902207992970943,
+      "max": 150.30245785601437
+    },
+    "success_latency_ms": {
+      "p50": 15.789374941959977,
+      "p95": 29.408625094220042,
+      "p99": 40.35224998369813
+    },
+    "process_monitor": {},
+    "case": "identity-c50-r2",
+    "round": 2,
+    "client_cpu_percent": 140.77826688716536
+  }
+]

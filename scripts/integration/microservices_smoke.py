@@ -12,6 +12,9 @@ import os
 from pathlib import Path
 import secrets
 import socket
+import struct
+import zlib
+from smtp_fixture import SMTPFixture
 import subprocess
 import tempfile
 import time
@@ -25,6 +28,15 @@ def free_port():
     with socket.socket() as s:
         s.bind(('127.0.0.1', 0))
         return s.getsockname()[1]
+
+def unique_free_ports(names):
+    ports = {}
+    for name in names:
+        port = free_port()
+        while port in ports.values():
+            port = free_port()
+        ports[name] = port
+    return ports
 
 class ProcessExited(RuntimeError):
     pass
@@ -84,26 +96,29 @@ def main():
     parser.add_argument('--hold-file', type=Path, help='Write local connection info and keep test environment alive until this file is removed (max 30 minutes)')
     parser.add_argument('--migration-rehearsal', action='store_true', help='Exercise legacy schema import and reverse copy in this disposable project')
     parser.add_argument('--local-runtime-image', help='With --containers: cross-compile locally and use an existing CloudBox runtime image without fetching compiler images')
+    parser.add_argument('--rate-limit-rps',type=int,default=1000,help='Per-user limit in this disposable environment; 0 disables it for capacity tests')
     args = parser.parse_args()
+    if args.rate_limit_rps<0: parser.error('--rate-limit-rps must be nonnegative')
     if args.local_runtime_image and not args.containers: parser.error('--local-runtime-image requires --containers')
     containers = args.containers
-    with tempfile.TemporaryDirectory(prefix='cloudbox-smoke-') as directory:
+    with tempfile.TemporaryDirectory(prefix='cloudbox-smoke-') as directory, SMTPFixture(enabled=not containers) as smtp:
         tmp, password = Path(directory), secrets.token_hex(24)
-        ports = {key: free_port() for key in ROLES+['mysql', 'redis', 'rabbitmq', 'minio']}
+        ports = unique_free_ports(ROLES+['mysql', 'redis', 'rabbitmq', 'minio'])
         env = os.environ.copy()
         build_arch = None
         if args.local_runtime_image:
             build_arch = subprocess.check_output(['docker','image','inspect','--format','{{.Architecture}}',args.local_runtime_image],text=True).strip()
             if build_arch not in ('arm64','amd64'): raise ValueError('unsupported local runtime architecture')
         env['MYSQL_ROOT_PASSWORD'] = password
-        for role in ['user', 'file', 'share', 'notification']:
+        db_roles = ['user', 'file', 'share', 'notification', 'ai']
+        for role in db_roles:
             env['GCS_'+role.upper()+'_DB_PASSWORD'] = password
         images = {k: os.environ.get('GCS_TEST_'+k.upper()+'_IMAGE', v) for k, v in {
             'mysql': 'mysql:8.0', 'redis': 'redis:7-alpine', 'rabbitmq': 'rabbitmq:3.13-management-alpine',
             'minio': ''}.items()}
         services = {k: {'image': image, 'ports': [f'127.0.0.1:{ports[k]}:{p}']} for (k, p), image in zip(
             [('mysql',3306), ('redis',6379), ('rabbitmq',5672), ('minio',9000)], images.values())}
-        services['mysql'].update(environment={k: '${'+k+'}' for k in ['MYSQL_ROOT_PASSWORD']+[f'GCS_{r.upper()}_DB_PASSWORD' for r in ['user','file','share','notification']]},
+        services['mysql'].update(environment={k: '${'+k+'}' for k in ['MYSQL_ROOT_PASSWORD']+[f'GCS_{r.upper()}_DB_PASSWORD' for r in db_roles]},
                                  build={'context':str(ROOT), 'dockerfile':'deploy/mysql.Dockerfile', 'args':{'MYSQL_IMAGE':images['mysql']}})
         services['mysql'].pop('image')
         services['rabbitmq']['environment'] = {'RABBITMQ_DEFAULT_USER':'cloudbox', 'RABBITMQ_DEFAULT_PASS':password}
@@ -170,7 +185,8 @@ def main():
                        'redis':{'enabled':True,'host':'127.0.0.1','port':ports['redis'],'db':{'auth':0,'file':1,'notification':2}.get(role,3)},
                        'storageService':{'url':f'http://127.0.0.1:{ports["storage"]}','token':password},
                        'rabbitmq':{'url':f'amqp://cloudbox:{password}@127.0.0.1:{ports["rabbitmq"]}/'},
-                       'jwt':{'secret':password},'security':{'defaultQuotaGB':1,'maxFileSizeMB':50,'rateLimitRPS':1000}}
+                       'smtp':{'host':'127.0.0.1','port':smtp.port,'from':'cloudbox@example.test'},
+                       'jwt':{'secret':password},'security':{'defaultQuotaGB':1,'maxFileSizeMB':50,'rateLimitRPS':args.rate_limit_rps}}
                 file = configdir/'go-cloud-storage.dev.yaml'
                 file.write_text(json.dumps(cfg)); file.chmod(0o600)
                 se = {k:v for k,v in os.environ.items() if not k.startswith('GCS_') and k!='JWT_SECRET'}
@@ -222,6 +238,60 @@ def main():
             browser.call('/api/register',{'email':'smoke@example.test','password':'TestPassword123!','password_confirm':'TestPassword123!'})
             browser.call('/api/login',{'account':'smoke@example.test','password':'TestPassword123!'})
             root = browser.call('/api/me')['rootFolderId']
+            print('Checking duplicate account, empty phones and avatar cleanup...',flush=True)
+            browser.call('/api/register',{'email':'smoke@example.test','password':'TestPassword123!','password_confirm':'TestPassword123!'},business_code=409)
+            browser.call('/api/user/update',{'username':'smoke-one','phone':''},method='PUT')
+            second = Browser(browser.origin)
+            second.call('/api/register',{'email':'second@example.test','password':'TestPassword123!','password_confirm':'TestPassword123!'})
+            second.call('/api/login',{'account':'second@example.test','password':'TestPassword123!'})
+            second.call('/api/user/update',{'username':'smoke-two','phone':''},method='PUT')
+            assert sql('cloudbox_user','SELECT COUNT(*) FROM user WHERE phone IS NULL').stdout.strip()=='2'
+            def png_chunk(kind, data):
+                return struct.pack('!I',len(data))+kind+data+struct.pack('!I',zlib.crc32(kind+data)&0xffffffff)
+            avatar_png = b'\x89PNG\r\n\x1a\n'+png_chunk(b'IHDR',struct.pack('!2I5B',1,1,8,2,0,0,0))+png_chunk(b'IDAT',zlib.compress(b'\x00\xff\x00\x00'))+png_chunk(b'IEND',b'')
+            browser.call('/api/user/update',{},method='PUT',business_code=400)
+            browser.multipart('/api/user/avatar',b'fake image','fake.png','avatar',{},business_code=400)
+            browser.multipart('/api/user/avatar',avatar_png,'avatar.png','avatar',{})
+            first_avatar = sql('cloudbox_user',"SELECT avatar FROM user WHERE email='smoke@example.test'").stdout.strip()
+            browser.multipart('/api/user/avatar',avatar_png,'avatar.png','avatar',{})
+            new_avatar = sql('cloudbox_user',"SELECT avatar FROM user WHERE email='smoke@example.test'").stdout.strip()
+            assert first_avatar != new_avatar
+            wait(lambda: sql('cloudbox_user','SELECT COUNT(*) FROM avatar_deletion').stdout.strip()=='0')
+            print('Checking RabbitMQ retry TTL and dead-letter exhaustion...',flush=True)
+            verification_env = env.copy()
+            verification_env['GCS_TEST_AMQP_URL'] = f'amqp://cloudbox:{password}@127.0.0.1:{ports["rabbitmq"]}/'
+            subprocess.run(['go','test','./pkg/platform/eventing','-run','TestRabbitRetryIntegration','-count=1'],cwd=ROOT/'backend',env=verification_env,check=True)
+            print('Checking read-only object reconciliation against real stores...',flush=True)
+            verification_env.update({
+                'GCS_RECONCILE_FILE_DSN':f'cloudbox_file:{password}@tcp(127.0.0.1:{ports["mysql"]})/cloudbox_file',
+                'GCS_RECONCILE_USER_DSN':f'cloudbox_user:{password}@tcp(127.0.0.1:{ports["mysql"]})/cloudbox_user',
+                'GCS_RECONCILE_MINIO_ENDPOINT':f'127.0.0.1:{ports["minio"]}',
+                'GCS_RECONCILE_MINIO_BUCKET':'smoke',
+                'GCS_RECONCILE_MINIO_ACCESS_KEY':'cloudbox',
+                'GCS_RECONCILE_MINIO_SECRET_KEY':password,
+                'GCS_RECONCILE_MINIO_TLS':'false',
+            })
+            report_path = tmp/'reconciliation.json'
+            subprocess.run(['go','run','./tools/object-reconcile','--output',str(report_path)],cwd=ROOT/'backend',env=verification_env,check=True)
+            reconciliation = json.loads(report_path.read_text())
+            assert not reconciliation['missing_references'], reconciliation
+            assert not reconciliation['orphan_candidates'], reconciliation
+            assert reconciliation['scanned']==1, reconciliation
+            if not containers:
+                print('Checking durable reset mail retry across user-service restart...',flush=True)
+                browser.call('/api/forgot-password',{'email':'nobody@example.test'})
+                browser.call('/api/forgot-password',{'email':'second@example.test'})
+                wait(lambda: smtp.attempts==1 and sql('cloudbox_user','SELECT attempts FROM reset_email_job').stdout.strip()=='1')
+                stop('user')
+                assert sql('cloudbox_user','SELECT COUNT(*) FROM reset_email_job WHERE failed = 0').stdout.strip()=='1'
+                sql('cloudbox_user','UPDATE reset_email_job SET next_attempt_at=NOW()')
+                start('user')
+                wait(lambda: len(smtp.messages)==1 and sql('cloudbox_user','SELECT COUNT(*) FROM reset_email_job').stdout.strip()=='0')
+                reset_token = sql('cloudbox_user',"SELECT token FROM password_reset_token ORDER BY id DESC LIMIT 1").stdout.strip()
+                assert reset_token.encode() in smtp.messages[0]
+                browser.call('/api/reset-password',{'token':'invalid','password':'ChangedPassword456!'},business_code=400)
+                browser.call('/api/reset-password',{'token':reset_token,'password':'ChangedPassword456!'})
+                second.call('/api/login',{'account':'second@example.test','password':'ChangedPassword456!'})
             payload = b'microservices smoke payload\n'
             fid = browser.upload(payload,root)['id']
             listing = browser.call('/api/file/list', {'parentId':root,'page':1,'pageSize':20})
@@ -316,6 +386,9 @@ def main():
             assert browser.call('/api/me')['rootFolderId']==root
             print('Checking database restart and connection recovery...',flush=True)
             compose('stop','-t','10','mysql')
+            browser.call('/api/login',{'account':'smoke@example.test','password':'TestPassword123!'},expect=503)
+            browser.call('/api/register',{'email':'outage@example.test','password':'TestPassword123!','password_confirm':'TestPassword123!'},expect=503)
+            browser.call('/api/reset-password',{'token':'invalid','password':'ChangedPassword456!'},expect=503)
             browser.call('/api/me',expect=503)
             browser.call('/api/refresh-token',method='POST',expect=503)
             compose('start','mysql')
@@ -361,7 +434,7 @@ def main():
                 browser.call(path,headers={'Authorization':'Bearer '+old},expect=401)
             print('PASS: seven services, isolated databases, chunks/direct download, durable events, dependency recovery and session revocation.',flush=True)
             if args.hold_file:
-                args.hold_file.write_text(json.dumps({'gateway':browser.origin,'project':base[3]}))
+                args.hold_file.write_text(json.dumps({'gateway':browser.origin,'project':base[3],'rate_limit_rps':args.rate_limit_rps}))
                 args.hold_file.chmod(0o600)
                 print(f'Environment ready for browser testing: {args.hold_file}',flush=True)
                 deadline = time.monotonic()+1800

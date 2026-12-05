@@ -52,6 +52,45 @@ python3 scripts/integration/compose_deployment_smoke.py
 - 事件归档、死信重放、上传等路径的孤儿对象对账仍需进一步生产化。回收站物理删除失败补偿已在 10 月 13 日补上，见下方记录。
 - 代码审查、提交及远端 CI。服务仍共用 Go 模块与部分模型；本轮验证的是现有服务边界与运行行为，不宣称架构图所有非 AI 功能均已实现。
 
+## 2026-12-03：AI MVP M1/M2 索引与语义搜索
+
+- 新增独立 AI API/Worker、`cloudbox_ai`、Qdrant Adapter、TXT/Markdown 分块、开发用确定性 Embedding、OpenAI-compatible Embedding Adapter、索引状态/重建与语义搜索接口，以及上传和删除事件驱动的索引生命周期。
+- Worker 使用数据库行锁、租约令牌、有限重试与退避；过期进程不能覆盖新租约。文件删除先持久化 `deleting` 任务，再幂等清理 Qdrant，避免消息确认后丢失清理动作。
+- 已通过 `go test ./...`、`go vet ./...`、`docker compose ... config --quiet` 和 `git diff --check`。Qdrant Adapter 的写入、查询租户过滤、Collection 维度校验使用本地 HTTP fake 覆盖。
+- 前端新增文件名/AI 内容搜索切换、语义命中片段、相关度、源文件预览和服务不可用的页内降级提示；加入索引状态回归后，`npm test` 共 10 个用例通过，`npm run build` 生产构建成功。
+- 文件详情新增 TXT/Markdown 索引状态、处理中轮询及失败/就绪重建入口；文件恢复事务写入 `file.restored.v1` Outbox，AI Worker 复用上传校验链路建立新版本索引，文件夹恢复会为其中每个普通文件分别发事件。
+- Compose 的 AI 默认配置已从 64 维确定性开发向量切换为百炼 `qwen3.7-text-embedding`、1024 维及每批 20 条；OpenAI-compatible Adapter 显式发送 `dimensions`、自动拆批并校验每批响应。隔离 CI 显式覆盖为 1024 维确定性向量，不接触真实第三方密钥。
+- 本机 Docker daemon 未运行，因此本轮没有执行真实 MySQL/RabbitMQ/MinIO/Qdrant/Embedding 模型联调、镜像构建或浏览器验收。按确认后的精简范围，PDF/DOCX 与问答后置；后端语义搜索只通过 fake Provider/Qdrant 验证，不能把本节视为 AI 功能已上线。
+
+## 2026-12-05：真实 Embedding 与检索质量验收
+
+- 百炼 OpenAI-compatible 接口真实调用通过：批量输入顺序正确，每条返回 1024 维向量。
+- 新增固定 `cloudbox-zh-v1` 评测集（30 个云盘领域文档、30 条中文查询）与独立评测命令；真实 `qwen3.7-text-embedding` 取得 Recall@5 1.000、MRR@5 0.9833，通过 0.90/0.75 准入门槛。
+- 新增并通过可选真实 Qdrant 生命周期测试，覆盖 1024 维 Collection、Payload Index、写入、用户隔离检索、删除和测试集合清理；测试仅启动已有 Qdrant 镜像，没有构建应用镜像。
+- Dockerfile 内 Go 编译固定为 `GOMAXPROCS=1`、`-p=1`。本地构建应关闭 Compose Bake 并串行构建，避免多个服务同时编译耗尽笔记本资源。
+
+## 2026-12-05：浏览器预签名直传
+
+- 上传数据面由“浏览器 → Gateway → File Service → Storage Service → MinIO”改为“浏览器 → 私有 MinIO”；业务服务仅处理上传会话、短期签名、ETag 确认、合并和最终元数据事务。
+- 所有文件统一使用 multipart，小文件为单个最终分片；旧代理上传端点保留兼容但新前端不再调用。签名绑定当前用户会话、对象键、UploadID 和分片编号，15 分钟失效，应用 Cookie 与 CSRF Header 不发送到对象存储 Origin。
+- 合并后仍从对象存储重新计算完整 SHA-256 并校验最终大小，避免客户端声明与真实内容不一致。MinIO CORS Origin 通过 `GCS_MINIO_CORS_ORIGINS` 显式配置。
+- 真实 MinIO 测试已通过浏览器 CORS 预检、预签名 PUT、ETag 暴露、multipart 合并和对象大小校验；Go 相关目标包测试和前端 11 项回归均通过。测试仅启动已有 MinIO 容器，没有构建应用镜像，完成后容器已停止。
+
+## 2026-12-05：AI 真实基础设施流水线
+
+- 新增可选集成测试，以合成 `file.uploaded.v1` 事件启动事务 Outbox Relay 和 RabbitMQ Consumer，验证事件确认投递、AI Inbox 去重入口和 MySQL 文档状态进入 `pending`。
+- Worker 随后读取测试文本，真实调用百炼 `qwen3.7-text-embedding`，写入临时 1024 维 Qdrant Collection，并通过带用户过滤的语义搜索取回对应文件；测试结束会删除临时数据库记录和 Collection。
+- 测试使用已有 MySQL、RabbitMQ 和 Qdrant 镜像，仅启动基础设施，没有构建应用镜像；Go 测试以 `GOMAXPROCS=1`、`-p=1` 运行并通过。测试容器及数据卷已在完成后移除。
+- 本项验证从 Outbox 事件开始，不包含浏览器上传、File Service 最终元数据事务和 UI 状态轮询；这些环节已由下节的完整浏览器验收补齐。
+
+## 2026-12-05：直传到 AI 搜索的完整浏览器验收
+
+- 使用隔离的临时账号上传 426 B TXT。浏览器网络记录显示控制请求依次访问 `/file/chunk/init`、`/sign`、`/confirm` 和 `/merge`，携带文件内容的唯一 `PUT` 直接访问 `http://localhost:9000`；MinIO CORS 预检返回 204，PUT、确认和合并均返回 200。
+- 文件列表出现上传对象，详情面板显示“AI 索引已就绪”。以“银色云层之后会发生什么”切换到 AI 内容搜索后命中该文件，并返回包含测试语义的原文片段。
+- 链路实际覆盖浏览器 → MinIO → File Service 元数据与 Outbox → RabbitMQ → AI Worker → 百炼 `qwen3.7-text-embedding` → 1024 维 Qdrant → AI API → 前端结果页。
+- 当前源码所需的七个宿主机 Go 进程逐个以 `GOMAXPROCS=1`、`-p=1` 编译，未构建应用镜像；前端仅使用开发服务器。测试没有启动分享和通知服务，登录后的通知请求 502 属于该轻量环境的已知噪声，不影响本节验收范围。
+- 浏览器空间、宿主机进程、隔离 Compose 容器、网络和测试数据卷均已在验收后清理。
+
 
 ## 2026-10-13：审查问题修复与本地验收
 
@@ -118,3 +157,23 @@ python3 scripts/integration/microservices_smoke.py \
 - 本轮本地容器使用缓存基础镜像，不等同于默认 Dockerfile 的远程依赖下载与完整构建验证；远程 CI 结果另行记录。
 
 - 远程结果：修复提交 `9af608a` 的 [Backend CI #49](https://github.com/xg-debug/go-cloud-storage/actions/runs/38686958428) 全部通过，包含真实 Redis 单元/竞态检查、vet、宿主机联调、默认 Dockerfile 构建、容器迁移演练和原始 Compose 业务验证；[PR #6](https://github.com/xg-debug/go-cloud-storage/pull/6) 已合并为 `49c98cc`。
+
+## 2026-10-21：账号修复、消息重试与对象对账
+
+本次工作区验证（不包含压测，不作为容量或线上验收结论）：
+
+- `go test ./...`、`go vet ./...` 通过；用户/认证服务、eventing、object-reconcile 的 `go test -race` 通过。
+- 补充回归覆盖：邮箱查询表与查询失败、重复键归类、两个账号清空手机号、登录依赖故障、头像写入失败不覆盖旧对象、清理任务与头像切换原子提交、仍被引用对象保护、存储失败退避；消息重试耗尽、发布失败不 ACK、重试计数；对账读取失败中止、回收站/头像引用保护、对象年龄和重复候选稳定性。
+- 本机七进程联调通过；七个应用容器本地构建及联调通过。使用已有 `mysql:8.4`、`redis:7-alpine`、`rabbitmq:3.13-management-alpine`、`cloudbox-minio-verified:7aac2a2`；应用容器使用已有 CloudBox 运行时镜像构建当前源码。这不替代默认 Dockerfile 从远端拉取依赖的构建验证。
+- 新增真实环境检查：重复注册被拒绝、两账号手机号为 NULL、连续上传头像只保留当前对象、RabbitMQ 1 秒延迟队列重新投递及耗尽进入死信、对账命令成功读取真实 MySQL/MinIO（仅一个当前头像，候选/缺失/待删除均为 0）、MySQL 停机时登录返回 HTTP 503。
+- 既有上传、Range、分片续传、分享撤销、消费者重启、RabbitMQ 故障补发、持久化对象删除、认证/数据库恢复和密码会话撤销仍通过。临时环境在测试结束后清理。
+
+部署先应用 `deploy/migrations/20261021_avatar_deletion.sql`。对账工具见 `backend/tools/object-reconcile/README.md`，在线扫描没有跨系统一致性快照，报告不直接用于自动删除。消息重试采用现有经典队列加 TTL，尚不包含生产 quorum 队列迁移和 broker 集群故障验收。压测保持暂停。
+
+## 2026-12-02：输入校验与密码重置邮件
+
+- 后端全量 `go test ./...` 通过。新增回归覆盖：头像请求在读取前拒绝已知超限长度、分块请求最多读取配置上限、伪造/损坏/扩展名不匹配图片拒绝、图片像素边界、空用户名及非法手机号拒绝、重复账号与依赖故障状态分类。
+- 密码重置任务覆盖事务内创建、创建任务失败回滚、账号不存在不泄露、数据库故障保留、SMTP 临时失败、重试预算耗尽、已使用或过期令牌不发送，以及邮件头注入拒绝。
+- `go vet ./...` 和用户/认证服务 `go test -race ./...` 通过。七服务本机进程联调通过：本机模拟 SMTP 首次返回临时错误，确认任务落库；停止并重启用户服务后自动续发，随后使用邮件中的令牌完成密码重置和新密码登录。不存在的邮箱不创建任务，数据库停机时注册和重置均返回真实 HTTP 503。
+- 七个应用容器使用当前源码和已有 CloudBox 运行时镜像重新构建，完整隔离联调通过；容器模式未连接宿主机模拟 SMTP，因此邮件失败/续发行为由本机进程联调和单元/竞争测试覆盖。两种模式均使用临时 MySQL、Redis、RabbitMQ、MinIO，结束后清理自己的容器和卷。
+- 压测继续暂停。本轮不包含生产 SMTP、真实邮件投递、默认 Dockerfile 远程依赖下载、线上迁移或容量验收。

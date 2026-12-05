@@ -7,13 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"math/rand"
 	"mime/multipart"
 	"path/filepath"
 	"strings"
 	"time"
 
+	drivermysql "github.com/go-sql-driver/mysql"
+	"github.com/google/uuid"
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -64,11 +65,14 @@ func (s *userService) AuthenticateUser(account, password string) (*domain.User, 
 	// 1.查找用户：根据邮箱或者手机号
 	user, err := s.userRepo.GetUserInfoByAccount(account)
 	if err != nil {
-		return nil, errors.New("用户不存在")
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrInvalidCredentials
+		}
+		return nil, fmt.Errorf("authenticate lookup: %w", err)
 	}
 	// 2.验证密码
 	if err := bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(password)); err != nil {
-		return nil, errors.New("密码错误")
+		return nil, ErrInvalidCredentials
 	}
 
 	// 3.返回用户ID
@@ -76,6 +80,8 @@ func (s *userService) AuthenticateUser(account, password string) (*domain.User, 
 }
 
 var ErrSessionInvalid = contracts.ErrSessionInvalid
+var ErrInvalidCredentials = errors.New("invalid credentials")
+var ErrAccountConflict = errors.New("账号信息已被使用")
 
 func (s *userService) ValidateSession(userId int, version string) error {
 	user, err := s.userRepo.GetUserInfoById(userId)
@@ -90,15 +96,22 @@ func (s *userService) ValidateSession(userId int, version string) error {
 
 func (s *userService) RegisterUser(email, pwd, pwdConfirm string) error {
 	// 1.密码一致性验证
+	if err := validateEmail(email); err != nil {
+		return err
+	}
 	if pwd != pwdConfirm {
-		return errors.New("两次输入的密码不一致!")
+		return invalidInput("两次输入的密码不一致")
 	}
 	if err := validatePassword(pwd); err != nil {
 		return err
 	}
 	// 2.检查邮箱是否已注册
-	if exist, _ := s.userRepo.EmailExists(email); exist {
-		return errors.New("邮箱已被注册")
+	exist, err := s.userRepo.EmailExists(email)
+	if err != nil {
+		return fmt.Errorf("check email: %w", err)
+	}
+	if exist {
+		return ErrAccountConflict
 	}
 
 	hashedPassword, err := bcrypt.GenerateFromPassword([]byte(pwd), bcrypt.DefaultCost)
@@ -118,13 +131,13 @@ func (s *userService) RegisterUser(email, pwd, pwdConfirm string) error {
 	}
 
 	user.RootFolderId = utils.NewUUID()
-	return s.db.Create(&user).Error
+	return accountWriteError(s.db.Create(&user).Error)
 }
 
 func (s *userService) GetProfile(userId int) (*vo.UserProfileResponse, error) {
 	user, err := s.userRepo.GetUserInfoById(userId)
 	if err != nil {
-		return nil, errors.New("获取当前用户信息失败")
+		return nil, fmt.Errorf("获取当前用户信息失败: %w", err)
 	}
 	// 私有桶下头像也需要预签名 URL（24h 有效，每次请求重新生成）
 	avatar := user.Avatar
@@ -150,13 +163,22 @@ func (s *userService) GetProfile(userId int) (*vo.UserProfileResponse, error) {
 }
 
 func (s *userService) UpdateUserInfo(userId int, username, phone string) error {
+	username = strings.TrimSpace(username)
+	phone = strings.TrimSpace(phone)
+	if err := validateProfile(username, phone); err != nil {
+		return err
+	}
 	user, err := s.userRepo.GetUserInfoById(userId)
 	if err != nil {
 		return err
 	}
 	user.Username = username
-	user.Phone = &phone
-	return s.db.Model(&domain.User{}).Where("id = ?", userId).Updates(map[string]interface{}{"username": user.Username, "phone": user.Phone}).Error
+	phone = strings.TrimSpace(phone)
+	user.Phone = nil
+	if phone != "" {
+		user.Phone = &phone
+	}
+	return accountWriteError(s.db.Model(&domain.User{}).Where("id = ?", userId).Updates(map[string]interface{}{"username": user.Username, "phone": user.Phone}).Error)
 }
 
 func (s *userService) ChangePassword(userId int, oldPassword, newPassword string) error {
@@ -187,41 +209,40 @@ func (s *userService) ChangePassword(userId int, oldPassword, newPassword string
 }
 
 func (s *userService) ForgotPassword(email string) error {
-	user, err := s.userRepo.GetUserInfoByEmail(email)
-	if err == nil {
-		token, tokenErr := utils.GenerateResetToken(user.Id, 30*time.Minute)
-		if tokenErr == nil {
-			resetToken := &domain.PasswordResetToken{
-				UserId:    user.Id,
-				Token:     token,
-				ExpiresAt: time.Now().Add(30 * time.Minute),
-			}
-			if saveErr := s.userRepo.CreatePasswordResetToken(resetToken); saveErr == nil {
-				base := strings.TrimRight(s.resetBaseURL, "/")
-				if base == "" {
-					base = "http://localhost:8080"
-				}
-				resetLink := base + "/reset-password?token=" + token
-				if sendErr := s.emailService.SendResetPasswordEmail(email, resetLink); sendErr != nil {
-					// 只记录错误，不记录含 token 的链接（防日志泄露）
-					slog.Warn("failed to send reset email", "email", email, "error", sendErr)
-				}
-			}
-		}
+	if err := validateEmail(email); err != nil {
+		return err
 	}
-
-	// 无论邮箱是否存在，都返回成功，防止邮箱枚举攻击
-	return nil
+	user, err := s.userRepo.GetUserInfoByEmail(email)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("reset account lookup: %w", err)
+	}
+	token, err := utils.GenerateResetToken(user.Id, 30*time.Minute)
+	if err != nil {
+		return err
+	}
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		record := domain.PasswordResetToken{UserId: user.Id, Token: token, ExpiresAt: time.Now().Add(30 * time.Minute)}
+		if err := tx.Create(&record).Error; err != nil {
+			return err
+		}
+		return tx.Create(&domain.ResetEmailJob{ID: uuid.NewString(), TokenID: record.Id, NextAttemptAt: time.Now()}).Error
+	})
 }
 
 func (s *userService) ResetPassword(token, newPassword string) error {
 	resetToken, err := s.userRepo.GetPasswordResetToken(token)
 	if err != nil {
-		return errors.New("无效的重置链接")
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return invalidInput("无效的重置链接")
+		}
+		return fmt.Errorf("reset token lookup: %w", err)
 	}
 
 	if time.Now().After(resetToken.ExpiresAt) {
-		return errors.New("重置链接已过期")
+		return invalidInput("重置链接已过期")
 	}
 
 	if err := validatePassword(newPassword); err != nil {
@@ -243,7 +264,7 @@ func (s *userService) ResetPassword(token, newPassword string) error {
 			return result.Error
 		}
 		if result.RowsAffected != 1 {
-			return errors.New("重置链接已失效")
+			return invalidInput("重置链接已失效")
 		}
 		if err := tx.Model(&user).Update("password", string(hashedPassword)).Error; err != nil {
 			return err
@@ -254,8 +275,11 @@ func (s *userService) ResetPassword(token, newPassword string) error {
 
 // validatePassword 密码强度校验：至少 8 位且同时包含大小写字母和数字
 func validatePassword(pwd string) error {
+	if len(pwd) > 72 {
+		return invalidInput("密码不能超过72字节")
+	}
 	if len(pwd) < 8 {
-		return errors.New("密码至少8个字符")
+		return invalidInput("密码至少8个字符")
 	}
 	hasLower := false
 	hasUpper := false
@@ -271,7 +295,7 @@ func validatePassword(pwd string) error {
 		}
 	}
 	if !hasLower || !hasUpper || !hasDigit {
-		return errors.New("密码必须同时包含大小写字母和数字")
+		return invalidInput("密码必须同时包含大小写字母和数字")
 	}
 	return nil
 }
@@ -279,21 +303,25 @@ func validatePassword(pwd string) error {
 func (s *userService) UploadAvatar(ctx context.Context, userId int, file multipart.File, header *multipart.FileHeader) (string, error) {
 	// Validate at the application boundary; the storage service only sees objects.
 	if header == nil || header.Size > 5*1024*1024 {
-		return "", errors.New("头像大小不能超过5MB")
+		return "", invalidInput("头像大小不能超过5MB")
 	}
 	ext := strings.ToLower(filepath.Ext(header.Filename))
 	if ext != ".jpg" && ext != ".jpeg" && ext != ".png" && ext != ".webp" {
-		return "", errors.New("不支持的头像格式")
+		return "", invalidInput("不支持的头像格式")
 	}
 	data, err := io.ReadAll(io.LimitReader(file, 5*1024*1024+1))
 	if err != nil {
 		return "", err
 	}
 	if len(data) > 5*1024*1024 {
-		return "", errors.New("头像大小不能超过5MB")
+		return "", invalidInput("头像大小不能超过5MB")
 	}
-	avatarKey := fmt.Sprintf("avatars/%d%s", userId, ext)
-	_, err = s.minio.PutObjectStream(ctx, avatarKey, bytes.NewReader(data), int64(len(data)), header.Header.Get("Content-Type"))
+	contentType, err := validateAvatar(data, ext)
+	if err != nil {
+		return "", err
+	}
+	avatarKey := fmt.Sprintf("avatars/%d/%s%s", userId, uuid.NewString(), ext)
+	_, err = s.minio.PutObjectStream(ctx, avatarKey, bytes.NewReader(data), int64(len(data)), contentType)
 
 	if err != nil {
 		return "", err
@@ -303,7 +331,21 @@ func (s *userService) UploadAvatar(ctx context.Context, userId int, file multipa
 		return "", errors.New("生成头像地址失败")
 	}
 	// 更新数据库
-	if err = s.userRepo.UpdateAvatarURL(userId, avatarURL); err != nil {
+	if err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var current domain.User
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&current, userId).Error; err != nil {
+			return err
+		}
+		oldAvatar := current.Avatar
+		if err := tx.Model(&current).Update("avatar", avatarURL).Error; err != nil {
+			return err
+		}
+		if key := ownedAvatarKey(oldAvatar, userId); key != "" {
+			return tx.Create(&domain.AvatarDeletion{ID: uuid.NewString(), UserID: userId, ObjectKey: key, NextAttemptAt: time.Now()}).Error
+		}
+		return nil
+	}); err != nil {
+		// A commit response may be lost after success. Never delete the new object here; reconciliation reports unreferenced objects.
 		return "", fmt.Errorf("更新用户头像失败: %w", err)
 	}
 	// 私有桶下返回预签名 URL 供前端立即展示
@@ -323,4 +365,12 @@ func (s *userService) RootFolderID(userID int) (string, error) {
 		return "", err
 	}
 	return user.RootFolderId, nil
+}
+
+func accountWriteError(err error) error {
+	var duplicate *drivermysql.MySQLError
+	if errors.As(err, &duplicate) && duplicate.Number == 1062 {
+		return ErrAccountConflict
+	}
+	return err
 }

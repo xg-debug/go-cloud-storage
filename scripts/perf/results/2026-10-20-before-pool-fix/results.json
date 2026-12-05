@@ -1,0 +1,245 @@
+[
+  {
+    "mode": "identity",
+    "requests": 6211,
+    "requested_duration_seconds": 10.0,
+    "workload": "closed-loop; fresh urllib HTTP connection per request",
+    "qps_unit": "successful requests/s",
+    "error_rate": 0.0,
+    "error_counts": {},
+    "attempt_qps": 621.0383023896843,
+    "success": 6211,
+    "errors": 0,
+    "concurrency": 1,
+    "elapsed_seconds": 10.00099345901981,
+    "qps": 621.0383023896843,
+    "throughput_mib_s": 0.21913926304262468,
+    "bytes_total": 2298070,
+    "latency_ms": {
+      "avg": 1.6070249449729206,
+      "p50": 1.4647089410573244,
+      "p95": 2.5496671441942453,
+      "p99": 3.558333031833172,
+      "max": 9.138875175267458
+    },
+    "success_latency_ms": {
+      "p50": 1.4647089410573244,
+      "p95": 2.5496671441942453,
+      "p99": 3.558333031833172
+    },
+    "process_monitor": {},
+    "case": "identity-c1-r1",
+    "round": 1,
+    "client_cpu_percent": 24.849741280038543
+  },
+  {
+    "mode": "identity",
+    "requests": 17914,
+    "requested_duration_seconds": 10.0,
+    "workload": "closed-loop; fresh urllib HTTP connection per request",
+    "qps_unit": "successful requests/s",
+    "error_rate": 0.3531874511555208,
+    "error_counts": {
+      "HTTP_429": 6327
+    },
+    "attempt_qps": 1790.9176686324804,
+    "success": 11587,
+    "errors": 6327,
+    "concurrency": 5,
+    "elapsed_seconds": 10.002693207934499,
+    "qps": 1158.388022018787,
+    "throughput_mib_s": 0.4087482148618233,
+    "bytes_total": 4287190,
+    "latency_ms": {
+      "avg": 2.7883760059340554,
+      "p50": 2.517250133678317,
+      "p95": 4.646250046789646,
+      "p99": 6.37020799331367,
+      "max": 21.961208898574114
+    },
+    "success_latency_ms": {
+      "p50": 2.634958829730749,
+      "p95": 4.8131251242011786,
+      "p99": 6.312291137874126
+    },
+    "process_monitor": {},
+    "case": "identity-c5-r1",
+    "round": 1,
+    "client_cpu_percent": 64.86957927343933
+  },
+  {
+    "mode": "identity",
+    "requests": 18644,
+    "requested_duration_seconds": 10.0,
+    "workload": "closed-loop; fresh urllib HTTP connection per request",
+    "qps_unit": "successful requests/s",
+    "error_rate": 0.47023170993349067,
+    "error_counts": {
+      "HTTP_429": 8767
+    },
+    "attempt_qps": 1863.3295171973818,
+    "success": 9877,
+    "errors": 8767,
+    "concurrency": 10,
+    "elapsed_seconds": 10.005744999973103,
+    "qps": 987.1328921561113,
+    "throughput_mib_s": 0.3483192158677685,
+    "bytes_total": 3654490,
+    "latency_ms": {
+      "avg": 5.362280578613465,
+      "p50": 4.911332856863737,
+      "p95": 9.165249997749925,
+      "p99": 13.35712498985231,
+      "max": 30.237791826948524
+    },
+    "success_latency_ms": {
+      "p50": 5.4442910477519035,
+      "p95": 9.77804185822606,
+      "p99": 14.055417152121663
+    },
+    "process_monitor": {},
+    "case": "identity-c10-r1",
+    "round": 1,
+    "client_cpu_percent": 61.32553847830916
+  },
+  {
+    "mode": "identity",
+    "requests": 12292,
+    "requested_duration_seconds": 10.0,
+    "workload": "closed-loop; fresh urllib HTTP connection per request",
+    "qps_unit": "successful requests/s",
+    "error_rate": 0.20436055971363487,
+    "error_counts": {
+      "HTTP_429": 2512
+    },
+    "attempt_qps": 1227.9514445158236,
+    "success": 9780,
+    "errors": 2512,
+    "concurrency": 20,
+    "elapsed_seconds": 10.0101677919738,
+    "qps": 977.0066000134035,
+    "throughput_mib_s": 0.3447460575151055,
+    "bytes_total": 3618600,
+    "latency_ms": {
+      "avg": 16.275753111560643,
+      "p50": 15.28450008481741,
+      "p95": 29.17254203930497,
+      "p99": 36.41570918262005,
+      "max": 53.23416693136096
+    },
+    "success_latency_ms": {
+      "p50": 15.945249935612082,
+      "p95": 29.901708010584116,
+      "p99": 37.27695788256824
+    },
+    "process_monitor": {},
+    "case": "identity-c20-r1",
+    "round": 1,
+    "client_cpu_percent": 60.812636975785196
+  },
+  {
+    "mode": "identity",
+    "requests": 7467,
+    "requested_duration_seconds": 10.0,
+    "workload": "closed-loop; fresh urllib HTTP connection per request",
+    "qps_unit": "successful requests/s",
+    "error_rate": 0.03615910004017678,
+    "error_counts": {
+      "HTTP_502": 270
+    },
+    "attempt_qps": 741.5631856592795,
+    "success": 7197,
+    "errors": 270,
+    "concurrency": 50,
+    "elapsed_seconds": 10.069270082982257,
+    "qps": 714.7489282429134,
+    "throughput_mib_s": 0.25220594735133933,
+    "bytes_total": 2662890,
+    "latency_ms": {
+      "avg": 67.21334127625454,
+      "p50": 61.25233299098909,
+      "p95": 131.20900001376867,
+      "p99": 187.27387487888336,
+      "max": 253.35825001820922
+    },
+    "success_latency_ms": {
+      "p50": 60.16858294606209,
+      "p95": 126.05387484654784,
+      "p99": 181.4299998804927
+    },
+    "process_monitor": {},
+    "case": "identity-c50-r1",
+    "round": 1,
+    "client_cpu_percent": 37.65030601778408
+  },
+  {
+    "mode": "identity",
+    "requests": 3776,
+    "requested_duration_seconds": 10.0,
+    "workload": "closed-loop; fresh urllib HTTP connection per request",
+    "qps_unit": "successful requests/s",
+    "error_rate": 0.5291313559322034,
+    "error_counts": {
+      "HTTP_502": 1998
+    },
+    "attempt_qps": 373.7572491172044,
+    "success": 1778,
+    "errors": 1998,
+    "concurrency": 50,
+    "elapsed_seconds": 10.102814082987607,
+    "qps": 175.99056910232773,
+    "throughput_mib_s": 0.062099943702565434,
+    "bytes_total": 657860,
+    "latency_ms": {
+      "avg": 133.08179170059503,
+      "p50": 131.63949991576374,
+      "p95": 215.5098330695182,
+      "p99": 256.9552909117192,
+      "max": 315.20650000311434
+    },
+    "success_latency_ms": {
+      "p50": 148.44062505289912,
+      "p95": 230.32995802350342,
+      "p99": 268.21304205805063
+    },
+    "process_monitor": {},
+    "case": "identity-c50-r2",
+    "round": 2,
+    "client_cpu_percent": 20.742616688639405
+  },
+  {
+    "mode": "identity",
+    "requests": 3504,
+    "requested_duration_seconds": 10.0,
+    "workload": "closed-loop; fresh urllib HTTP connection per request",
+    "qps_unit": "successful requests/s",
+    "error_rate": 0.1917808219178082,
+    "error_counts": {
+      "HTTP_502": 672
+    },
+    "attempt_qps": 349.3859161133289,
+    "success": 2832,
+    "errors": 672,
+    "concurrency": 20,
+    "elapsed_seconds": 10.029024749994278,
+    "qps": 282.38039795460827,
+    "throughput_mib_s": 0.09964060520477777,
+    "bytes_total": 1047840,
+    "latency_ms": {
+      "avg": 57.15265949591612,
+      "p50": 53.648124914616346,
+      "p95": 95.68649996072054,
+      "p99": 120.6081248819828,
+      "max": 175.04895897582173
+    },
+    "success_latency_ms": {
+      "p50": 55.47570809721947,
+      "p95": 97.85904199816287,
+      "p99": 122.66141595318913
+    },
+    "process_monitor": {},
+    "case": "identity-c20-r2",
+    "round": 2,
+    "client_cpu_percent": 19.947562697969623
+  }
+]

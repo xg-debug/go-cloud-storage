@@ -26,6 +26,13 @@ def main():
             env[key] = value
         gateway_port, minio_port, console_port = free_port(), free_port(), free_port()
         env['GCS_MINIO_PUBLIC_ENDPOINT'] = f'127.0.0.1:{minio_port}'
+        # Shipped Compose defaults to Bailian. This isolated topology test must
+        # remain deterministic and must never require a real third-party key.
+        env['GCS_AI_EMBEDDING_PROVIDER'] = 'deterministic'
+        env['GCS_AI_ALLOW_DETERMINISTIC'] = 'true'
+        env['GCS_AI_EMBEDDING_DIMENSIONS'] = '1024'
+        env['GCS_AI_EMBEDDING_BATCH_SIZE'] = '20'
+        env['GCS_QDRANT_COLLECTION'] = 'cloudbox_chunks_ci_1024'
         resolved = subprocess.run(['docker','compose','-f',str(ROOT/'deploy/compose.yaml'),'config','--format','json'],
                                   env=env,check=True,capture_output=True,text=True)
         manifest = json.loads(resolved.stdout)

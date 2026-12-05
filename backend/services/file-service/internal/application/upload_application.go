@@ -24,6 +24,7 @@ const (
 	applicationCleanupBatchSize             = 100
 	applicationCleanupInterval              = 5 * time.Minute
 	applicationMergeLockTTL                 = 10 * time.Minute
+	applicationUploadPartURLTTL             = 15 * time.Minute
 )
 
 // UploadApplication is the transport-neutral application boundary for uploads.
@@ -32,10 +33,88 @@ type UploadApplication interface {
 	UploadFile(ctx context.Context, r io.Reader, userID int, fileName string, fileSize int64, fileHash, parentID string) (*domain.File, error)
 	InitChunkUpload(ctx context.Context, input InitChunkUploadInput) (*InitChunkUploadResult, error)
 	UploadChunk(ctx context.Context, userID int, fileHash string, chunkIndex int, r io.Reader, chunkSize int64, expectedChunkHash string) error
+	PrepareDirectChunkUpload(ctx context.Context, userID int, fileHash string, chunkIndex int) (*DirectUploadPart, error)
+	ConfirmDirectChunkUpload(ctx context.Context, userID int, fileHash string, chunkIndex int, etag string, chunkSize int64, chunkHash string) error
 	MergeChunks(ctx context.Context, userID int, fileHash, fileName, parentID string, fileSize, chunkSize int64, totalChunks int) (*domain.File, error)
 	CancelChunkUpload(ctx context.Context, userID int, fileHash string) error
 	GetChunkUploadProgress(ctx context.Context, userID int, fileHash string) (*ChunkUploadProgress, error)
 	StartChunkUploadCleanup(ctx context.Context)
+}
+
+func (s *uploadApplication) PrepareDirectChunkUpload(ctx context.Context, userID int, fileHash string, chunkIndex int) (*DirectUploadPart, error) {
+	signer, ok := s.storage.(ports.MultipartUploadSigner)
+	if !ok {
+		return nil, errors.New("对象存储不支持浏览器直传")
+	}
+	session, expectedSize, err := s.directUploadSession(ctx, userID, fileHash, chunkIndex)
+	if err != nil {
+		return nil, err
+	}
+	if expectedSize <= 0 {
+		return nil, errors.New("分片大小元数据异常")
+	}
+	value, err := signer.PresignedUploadPartURL(ctx, session.ObjectKey, session.UploadID, chunkIndex+1, applicationUploadPartURLTTL)
+	if err != nil {
+		return nil, fmt.Errorf("签发分片上传地址失败: %w", err)
+	}
+	if err := s.sessions.Refresh(ctx, userID, fileHash); err != nil {
+		return nil, err
+	}
+	return &DirectUploadPart{URL: value, ExpiresInSeconds: int64(applicationUploadPartURLTTL.Seconds())}, nil
+}
+
+func (s *uploadApplication) ConfirmDirectChunkUpload(ctx context.Context, userID int, fileHash string, chunkIndex int, etag string, chunkSize int64, chunkHash string) error {
+	session, expectedSize, err := s.directUploadSession(ctx, userID, fileHash, chunkIndex)
+	if err != nil {
+		return err
+	}
+	etag = strings.Trim(strings.TrimSpace(etag), "\"")
+	if etag == "" || len(etag) > 256 || strings.ContainsAny(etag, "\x00\r\n") {
+		return errors.New("无效的分片 ETag")
+	}
+	if chunkSize != expectedSize {
+		return fmt.Errorf("分片大小校验失败: index=%d got=%d expected=%d", chunkIndex, chunkSize, expectedSize)
+	}
+	if chunkHash != "" && (len(chunkHash) != 64 || !isHex(chunkHash)) {
+		return errors.New("无效的分片 hash")
+	}
+	return s.sessions.SavePart(ctx, userID, fileHash, fileports.UploadPartState{UploadID: session.UploadID, Index: chunkIndex, ETag: etag, Hash: strings.ToLower(chunkHash), Size: chunkSize})
+}
+
+func (s *uploadApplication) directUploadSession(ctx context.Context, userID int, fileHash string, chunkIndex int) (*fileports.UploadSession, int64, error) {
+	if !s.sessions.Available() {
+		return nil, 0, fileports.ErrUploadSessionUnavailable
+	}
+	if userID <= 0 || len(fileHash) != 64 || !isHex(fileHash) {
+		return nil, 0, errors.New("无效的上传会话")
+	}
+	session, err := s.sessions.Get(ctx, userID, fileHash)
+	if errors.Is(err, fileports.ErrUploadSessionNotFound) {
+		return nil, 0, errors.New("上传任务不存在或已过期，请重新初始化")
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+	if session.UploadID == "" || session.ObjectKey == "" || session.Expired(time.Now()) {
+		return nil, 0, errors.New("上传任务状态异常或已过期")
+	}
+	if chunkIndex < 0 || chunkIndex >= session.TotalChunks {
+		return nil, 0, fmt.Errorf("分片索引越界: %d", chunkIndex)
+	}
+	expectedSize := session.ChunkSize
+	if chunkIndex == session.TotalChunks-1 {
+		expectedSize = session.FileSize - int64(session.TotalChunks-1)*session.ChunkSize
+	}
+	return session, expectedSize, nil
+}
+
+func isHex(value string) bool {
+	for _, char := range value {
+		if !((char >= '0' && char <= '9') || (char >= 'a' && char <= 'f') || (char >= 'A' && char <= 'F')) {
+			return false
+		}
+	}
+	return true
 }
 
 // FileUploadedEvent is intentionally transport-neutral. It can be serialized by

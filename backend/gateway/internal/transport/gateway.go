@@ -16,7 +16,7 @@ import (
 
 // New retains the single-upstream compatibility mode.
 func New(upstream string) (http.Handler, error) {
-	return NewServices(map[string]string{"auth": upstream, "user": upstream, "file": upstream, "share": upstream, "notification": upstream})
+	return NewServices(map[string]string{"auth": upstream, "user": upstream, "file": upstream, "share": upstream, "notification": upstream, "ai": upstream})
 }
 
 func makeProxy(upstream string) (*httputil.ReverseProxy, error) {
@@ -25,6 +25,9 @@ func makeProxy(upstream string) (*httputil.ReverseProxy, error) {
 		return nil, errors.New("gateway upstream must be an http(s) origin")
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
+	// Keep concurrent service calls reusable instead of churning TCP ports.
+	transport.MaxIdleConns = 256
+	transport.MaxIdleConnsPerHost = 128
 	transport.ResponseHeaderTimeout = 5 * time.Minute
 	proxy := &httputil.ReverseProxy{
 		Transport: transport, FlushInterval: -1,
@@ -51,7 +54,10 @@ func makeProxy(upstream string) (*httputil.ReverseProxy, error) {
 // storage service are never exposed by this gateway.
 func NewServices(upstreams map[string]string) (http.Handler, error) {
 	proxies := map[string]*httputil.ReverseProxy{}
-	for _, role := range []string{"auth", "user", "file", "share", "notification"} {
+	for _, role := range []string{"auth", "user", "file", "share", "notification", "ai"} {
+		if role == "ai" && upstreams[role] == "" {
+			continue
+		}
 		p, err := makeProxy(upstreams[role])
 		if err != nil {
 			return nil, err
@@ -85,8 +91,13 @@ func NewServices(upstreams map[string]string) (http.Handler, error) {
 			c.Status(http.StatusNotFound)
 			return
 		}
+		proxy := proxies[role]
+		if proxy == nil {
+			c.Status(http.StatusServiceUnavailable)
+			return
+		}
 		c.Request.Header.Set("X-Request-Id", c.GetString("requestId"))
-		proxies[role].ServeHTTP(c.Writer, c.Request)
+		proxy.ServeHTTP(c.Writer, c.Request)
 	})
 	return engine, nil
 }
@@ -107,6 +118,8 @@ func RouteService(path string) string {
 		return "share"
 	case "notification":
 		return "notification"
+	case "ai":
+		return "ai"
 	}
 	return ""
 }

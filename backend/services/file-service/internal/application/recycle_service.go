@@ -18,6 +18,12 @@ type RecycleJobPublisher interface {
 	PublishExpiredFilePurge(ctx context.Context, fileID string) error
 }
 
+// RestoreEventPublisher persists file restoration events in the same
+// transaction as the restored metadata.
+type RestoreEventPublisher interface {
+	QueueRestored(tx *gorm.DB, files []domain.File) error
+}
+
 type RecycleService interface {
 	GetRecycleFiles(userId int, page, pageSize int) ([]map[string]interface{}, int64, error)
 	DeleteOne(ctx context.Context, userId int, fileId string) error
@@ -30,11 +36,12 @@ type RecycleService interface {
 }
 
 type recycleService struct {
-	db          *gorm.DB
-	recycleRepo repository.RecycleRepository
-	fileRepo    repository.FileRepository
-	purge       RecyclePurgeService
-	publisher   RecycleJobPublisher
+	db            *gorm.DB
+	recycleRepo   repository.RecycleRepository
+	fileRepo      repository.FileRepository
+	purge         RecyclePurgeService
+	publisher     RecycleJobPublisher
+	restoreEvents RestoreEventPublisher
 }
 
 func NewRecycleService(
@@ -43,13 +50,15 @@ func NewRecycleService(
 	fileRepo repository.FileRepository,
 	purge RecyclePurgeService,
 	publisher RecycleJobPublisher,
+	restoreEvents RestoreEventPublisher,
 ) RecycleService {
 	return &recycleService{
-		db:          db,
-		recycleRepo: recycleRepo,
-		fileRepo:    fileRepo,
-		purge:       purge,
-		publisher:   publisher,
+		db:            db,
+		recycleRepo:   recycleRepo,
+		fileRepo:      fileRepo,
+		purge:         purge,
+		publisher:     publisher,
+		restoreEvents: restoreEvents,
 	}
 }
 
@@ -180,6 +189,15 @@ func (s *recycleService) restoreItems(tx *gorm.DB, userId int, fileIds []string)
 
 	if err := s.fileRepo.MarkAsNotDeleted(tx, fileIDs, nil); err != nil {
 		return err
+	}
+	if s.restoreEvents != nil && len(recycleIDs) > 0 {
+		var restored []domain.File
+		if err := tx.Where("id IN ? AND is_dir = ? AND is_deleted = ?", recycleIDs, false, false).Find(&restored).Error; err != nil {
+			return err
+		}
+		if err := s.restoreEvents.QueueRestored(tx, restored); err != nil {
+			return err
+		}
 	}
 	return s.recycleRepo.DeleteBatch(tx, recycleIDs)
 }

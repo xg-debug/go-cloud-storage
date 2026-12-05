@@ -1,6 +1,8 @@
 package transport
 
 import (
+	"errors"
+	"gorm.io/gorm"
 	"log/slog"
 	"net/http"
 
@@ -37,7 +39,12 @@ func (c *UserController) GetProfile(ctx *gin.Context) {
 	userId := ctx.GetInt("userId")
 	profile, err := c.userService.GetProfile(userId)
 	if err != nil {
-		utils.Fail(ctx, http.StatusNotFound, "用户不存在")
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			utils.Fail(ctx, http.StatusNotFound, "用户不存在")
+		} else {
+			slog.Error("读取用户信息失败", "userId", userId, "error", err)
+			ctx.JSON(http.StatusServiceUnavailable, gin.H{"code": 503, "message": "用户服务暂不可用，请稍后重试"})
+		}
 		return
 	}
 	utils.Success(ctx, profile)
@@ -53,7 +60,15 @@ func (c *UserController) UpdateProfile(ctx *gin.Context) {
 	userId := ctx.GetInt("userId")
 	err := c.userService.UpdateUserInfo(userId, req.Username, req.Phone)
 	if err != nil {
-		utils.Fail(ctx, http.StatusInternalServerError, "更新用户信息失败")
+		if errors.Is(err, application.ErrInvalidInput) {
+			utils.Fail(ctx, 400, err.Error())
+			return
+		}
+		if errors.Is(err, application.ErrAccountConflict) {
+			utils.Fail(ctx, 409, "用户名或手机号已被使用")
+			return
+		}
+		ctx.JSON(503, gin.H{"code": 503, "message": "用户服务暂不可用"})
 		return
 	}
 	utils.Success(ctx, gin.H{"message": "更新用户信息成功"})
@@ -114,6 +129,30 @@ func (c *UserController) ResetPassword(ctx *gin.Context) {
 func (c *UserController) UpdateAvatar(ctx *gin.Context) {
 	userId := ctx.GetInt("userId")
 
+	const maxAvatarRequest = 6 << 20 // includes multipart framing; file limit remains 5 MiB
+	if ctx.Request.ContentLength > maxAvatarRequest {
+		ctx.AbortWithStatusJSON(413, gin.H{"code": 413, "message": "头像请求过大"})
+		return
+	}
+	ctx.Request.Body = http.MaxBytesReader(ctx.Writer, ctx.Request.Body, maxAvatarRequest)
+	defer func() {
+		if ctx.Request.MultipartForm != nil {
+			_ = ctx.Request.MultipartForm.RemoveAll()
+		}
+	}()
+	if err := ctx.Request.ParseMultipartForm(512 << 10); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			ctx.AbortWithStatusJSON(413, gin.H{"code": 413, "message": "头像请求过大"})
+		} else {
+			utils.Fail(ctx, 400, "无效的上传请求")
+		}
+		return
+	}
+	if len(ctx.Request.MultipartForm.File) != 1 || len(ctx.Request.MultipartForm.File["avatar"]) != 1 {
+		utils.Fail(ctx, 400, "只能上传一个头像文件")
+		return
+	}
 	file, header, err := ctx.Request.FormFile("avatar")
 	if err != nil {
 		utils.Fail(ctx, http.StatusBadRequest, "获取头像失败")
@@ -123,6 +162,10 @@ func (c *UserController) UpdateAvatar(ctx *gin.Context) {
 
 	avatarURL, err := c.userService.UploadAvatar(ctx, userId, file, header)
 	if err != nil {
+		if errors.Is(err, application.ErrInvalidInput) {
+			utils.Fail(ctx, 400, err.Error())
+			return
+		}
 		slog.Error("上传头像失败", "error", err)
 		utils.Fail(ctx, http.StatusInternalServerError, "上传头像失败")
 		return

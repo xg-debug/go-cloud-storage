@@ -105,6 +105,10 @@ func (s *MinIOStorageV2) PresignedDownloadURL(ctx context.Context, objectKey, fi
 	return s.service.PresignedDownloadURL(ctx, objectKey, fileName, expiry)
 }
 
+func (s *MinIOStorageV2) PresignedUploadPartURL(ctx context.Context, objectKey, uploadID string, partNumber int, expiry time.Duration) (string, error) {
+	return s.service.PresignedUploadPartURL(ctx, objectKey, uploadID, partNumber, expiry)
+}
+
 func (s *MinIOStorageV2) DeleteFile(ctx context.Context, objectKey string) error {
 	return s.service.DeleteFile(ctx, objectKey)
 }
@@ -138,3 +142,4 @@ func (s *MinIOStorageV2) GenerateThumbnailForObject(ctx context.Context, objectK
 }
 
 var _ ports.Storage = (*MinIOStorageV2)(nil)
+var _ ports.MultipartUploadSigner = (*MinIOStorageV2)(nil)

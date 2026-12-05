@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -139,6 +140,9 @@ func (s *memoryStorage) PresignedGetPreviewURL(_ context.Context, key string, ex
 func (s *memoryStorage) PresignedDownloadURL(_ context.Context, key, name string, expiry time.Duration) (string, error) {
 	return s.GenerateObjectURL(key) + "?download=1", nil
 }
+func (s *memoryStorage) PresignedUploadPartURL(_ context.Context, key, uploadID string, partNumber int, expiry time.Duration) (string, error) {
+	return s.GenerateObjectURL(key) + "?uploadId=" + uploadID + "&partNumber=" + strconv.Itoa(partNumber), nil
+}
 func (s *memoryStorage) PresignStoredObjectURL(_ context.Context, value string, expiry time.Duration) string {
 	return value + "?signed=1"
 }
@@ -204,6 +208,9 @@ func TestStorageHTTPRoundTrip(t *testing.T) {
 	for _, get := range []func() (string, error){
 		func() (string, error) { return client.PresignedGetPreviewURL(ctx, "copy", time.Minute) },
 		func() (string, error) { return client.PresignedDownloadURL(ctx, "copy", "文档.txt", time.Minute) },
+		func() (string, error) {
+			return client.PresignedUploadPartURL(ctx, "multipart", "upload-1", 1, time.Minute)
+		},
 	} {
 		if value, err := get(); err != nil || value == "" {
 			t.Fatal(value, err)

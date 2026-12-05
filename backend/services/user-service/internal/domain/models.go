@@ -27,3 +27,21 @@ type PasswordResetToken struct {
 	Used      bool      `gorm:"default:false" json:"used"`
 	CreatedAt time.Time `gorm:"autoCreateTime" json:"created_at"`
 }
+
+// AvatarDeletion is committed with the avatar switch and retried by the user owner.
+type AvatarDeletion struct {
+	ID            string `gorm:"primaryKey;size:64"`
+	UserID        int    `gorm:"not null"`
+	ObjectKey     string `gorm:"size:1024;not null"`
+	Attempts      int
+	NextAttemptAt time.Time `gorm:"index"`
+}
+
+// ResetEmailJob references the token instead of duplicating its secret in the queue.
+type ResetEmailJob struct {
+	ID            string `gorm:"primaryKey;size:64"`
+	TokenID       int    `gorm:"not null;uniqueIndex"`
+	Attempts      int
+	Failed        bool      `gorm:"not null;default:false;index:idx_reset_email_due,priority:1"`
+	NextAttemptAt time.Time `gorm:"not null;index:idx_reset_email_due,priority:2"`
+}

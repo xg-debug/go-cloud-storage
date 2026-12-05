@@ -16,6 +16,7 @@ type Request struct {
 	Keys        []string              `json:"keys,omitempty"`
 	Destination string                `json:"destination,omitempty"`
 	UploadID    string                `json:"uploadId,omitempty"`
+	PartNumber  int                   `json:"partNumber,omitempty"`
 	Parts       []ports.CompletedPart `json:"parts,omitempty"`
 	FileName    string                `json:"fileName,omitempty"`
 	StoredURL   string                `json:"storedUrl,omitempty"`

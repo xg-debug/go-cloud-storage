@@ -32,6 +32,9 @@ func NewClient(endpoint, token string) (*Client, error) {
 		return nil, errors.New("storage service token must contain at least 32 bytes")
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
+	// Keep concurrent service calls reusable instead of churning TCP ports.
+	transport.MaxIdleConns = 256
+	transport.MaxIdleConnsPerHost = 128
 	transport.ResponseHeaderTimeout = 5 * time.Minute
 	return &Client{endpoint: strings.TrimRight(endpoint, "/"), token: token, http: &http.Client{
 		Transport: transport, Timeout: 30 * time.Minute,
@@ -179,6 +182,10 @@ func (c *Client) PresignedDownloadURL(ctx context.Context, key, name string, exp
 	out, err := c.rpc(ctx, "presign/download", Request{Key: key, FileName: name, Expiry: expiry})
 	return out.Value, err
 }
+func (c *Client) PresignedUploadPartURL(ctx context.Context, key, uploadID string, partNumber int, expiry time.Duration) (string, error) {
+	out, err := c.rpc(ctx, "presign/upload-part", Request{Key: key, UploadID: uploadID, PartNumber: partNumber, Expiry: expiry})
+	return out.Value, err
+}
 func (c *Client) PresignStoredObjectURL(ctx context.Context, storedURL string, expiry time.Duration) string {
 	if storedURL == "" {
 		return ""
@@ -215,3 +222,4 @@ func (c *Client) GenerateThumbnailForObject(ctx context.Context, key string) (st
 }
 
 var _ ports.Storage = (*Client)(nil)
+var _ ports.MultipartUploadSigner = (*Client)(nil)
