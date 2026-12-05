@@ -29,6 +29,15 @@ def free_port():
         s.bind(('127.0.0.1', 0))
         return s.getsockname()[1]
 
+def unique_free_ports(names):
+    ports = {}
+    for name in names:
+        port = free_port()
+        while port in ports.values():
+            port = free_port()
+        ports[name] = port
+    return ports
+
 class ProcessExited(RuntimeError):
     pass
 
@@ -94,7 +103,7 @@ def main():
     containers = args.containers
     with tempfile.TemporaryDirectory(prefix='cloudbox-smoke-') as directory, SMTPFixture(enabled=not containers) as smtp:
         tmp, password = Path(directory), secrets.token_hex(24)
-        ports = {key: free_port() for key in ROLES+['mysql', 'redis', 'rabbitmq', 'minio']}
+        ports = unique_free_ports(ROLES+['mysql', 'redis', 'rabbitmq', 'minio'])
         env = os.environ.copy()
         build_arch = None
         if args.local_runtime_image:
