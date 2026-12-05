@@ -89,6 +89,7 @@ Dockerfile 内 Go 编译固定为 `GOMAXPROCS=1`、`-p=1`，Compose 构建关闭
 - Compose 默认网段 `172.30.0.0/24`，固定网关 `172.30.0.2`，动态地址池 `172.30.0.128/25`，防止其他服务抢占网关地址。修改网段时同步修改 `services.example.yaml` 中 trustedProxies。
 - `deploy/init-services.sh` 只在新 MySQL 数据卷执行，用于建立独立账号与空数据库。`GCS_AUTO_MIGRATE=true` 用于开发环境创建所属表；生产应使用审阅过的 DDL 与独立迁移账号。
 - Compose 默认使用百炼 OpenAI-compatible Embedding，API Key 只能通过本地 `.env` 注入。确定性 Embedding 仅用于隔离单元测试，不代表生产检索质量。
+- Compose 中 `ai-api` 是 AI schema 的唯一开发迁移所有者；`ai-worker` 等待 API 健康后启动且不执行 AutoMigrate，避免两个进程并发建表。生产环境仍应使用独立迁移任务，不依赖应用启动迁移。
 - `/healthz` 表示进程存活，不是所有下游依赖就绪承诺。启动依赖短暂不可用时需重试业务请求。
 - 密码重置邮件需要填写 SMTP。现有通知通道为站内通知 + SSE；未新增邮件通知模板或 WebSocket 通道。
 - 停止并保留数据：`docker compose --env-file deploy/.env -f deploy/compose.yaml down`。

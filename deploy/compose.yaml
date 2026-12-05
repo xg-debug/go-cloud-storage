@@ -198,7 +198,9 @@ services:
       GCS_DB_NAME: cloudbox_ai
       GCS_DB_USER: cloudbox_ai
       GCS_DB_PASSWORD: ${GCS_AI_DB_PASSWORD:?set AI database password}
-      GCS_AUTO_MIGRATE: 'true'
+      # ai-api is the single development migration owner. Running AutoMigrate
+      # concurrently from both processes can race while creating new tables.
+      GCS_AUTO_MIGRATE: 'false'
       GCS_RABBITMQ_URL: amqp://cloudbox:${RABBITMQ_PASSWORD:?set URL-safe RabbitMQ password}@rabbitmq:5672/
       GCS_QDRANT_URL: http://qdrant:6333
       GCS_QDRANT_COLLECTION: ${GCS_QDRANT_COLLECTION:-cloudbox_chunks_qwen37_1024}
@@ -210,6 +212,7 @@ services:
       GCS_AI_EMBEDDING_BATCH_SIZE: ${GCS_AI_EMBEDDING_BATCH_SIZE:-20}
       GCS_AI_ALLOW_DETERMINISTIC: ${GCS_AI_ALLOW_DETERMINISTIC:-false}
     depends_on:
+      ai-api: {condition: service_healthy}
       mysql: {condition: service_healthy}
       file-service: {condition: service_healthy}
       storage-service: {condition: service_healthy}
