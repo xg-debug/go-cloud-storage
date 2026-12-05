@@ -1,5 +1,6 @@
 import request from '@/utils/request'
 import { buildApiUrl } from '@/config/runtime'
+import axios from 'axios'
 
 // 文件列表：获取指定父目录下的文件/文件夹
 export const listFiles = (data) => {
@@ -170,6 +171,35 @@ export const chunkUploadPart = (formData, onUploadProgress, config = {}) => {
         ...config
     })
 }
+
+export const chunkUploadSign = (fileHash, chunkIndex, config = {}) => request({
+    url: '/file/chunk/sign',
+    method: 'post',
+    data: {fileHash, chunkIndex},
+    ...config
+})
+
+// Upload bytes straight to object storage. Authentication cookies and CSRF
+// headers must not be forwarded to the presigned object-store origin.
+export const uploadChunkDirect = async (url, chunk, onUploadProgress, config = {}) => {
+    const response = await axios.put(url, chunk, {
+        headers: {'Content-Type': 'application/octet-stream'},
+        withCredentials: false,
+        timeout: 30 * 60 * 1000,
+        onUploadProgress,
+        signal: config.signal
+    })
+    const etag = response.headers?.get?.('etag') || response.headers?.etag
+    if (!etag) throw new Error('对象存储未返回分片 ETag')
+    return String(etag).replace(/^"|"$/g, '')
+}
+
+export const chunkUploadConfirm = (data, config = {}) => request({
+    url: '/file/chunk/confirm',
+    method: 'post',
+    data,
+    ...config
+})
 
 /**
  * 完成分片合并

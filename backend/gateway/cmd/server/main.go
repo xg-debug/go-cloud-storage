@@ -24,7 +24,7 @@ func main() {
 	var handler http.Handler
 	var err error
 	if os.Getenv("GCS_AUTH_URL") != "" {
-		handler, err = gateway.NewServices(map[string]string{"auth": os.Getenv("GCS_AUTH_URL"), "user": os.Getenv("GCS_USER_URL"), "file": os.Getenv("GCS_FILE_URL"), "share": os.Getenv("GCS_SHARE_URL"), "notification": os.Getenv("GCS_NOTIFICATION_URL")})
+		handler, err = gateway.NewServices(map[string]string{"auth": os.Getenv("GCS_AUTH_URL"), "user": os.Getenv("GCS_USER_URL"), "file": os.Getenv("GCS_FILE_URL"), "share": os.Getenv("GCS_SHARE_URL"), "notification": os.Getenv("GCS_NOTIFICATION_URL"), "ai": os.Getenv("GCS_AI_URL")})
 	} else {
 		handler, err = gateway.New(upstream)
 	}

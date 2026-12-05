@@ -1,7 +1,7 @@
 <div align="center">
   <h1>Go Cloud Storage</h1>
   <p><strong>CloudBox —— 一个面向 Web 的现代化私有云盘。</strong></p>
-  <p>使用 Go、Vue 3 与 MinIO 构建，覆盖文件上传、在线预览、搜索、分享、回收站和实时通知。</p>
+  <p>使用 Go、Vue 3 与 MinIO 构建，覆盖文件上传、在线预览、搜索、分享、回收站、实时通知及可选 AI 索引。</p>
 
   <p>
     <img src="https://img.shields.io/badge/Go-1.25.6-00ADD8?logo=go&logoColor=white" alt="Go 1.25.6">
@@ -47,7 +47,7 @@ Go Cloud Storage 是一个前后端分离的私有云存储项目，产品界面
 | 能力 | 说明 |
 | --- | --- |
 | 文件工作区 | 文件夹导航、网格/列表视图、排序、多选、拖拽移动、复制、重命名和删除 |
-| 大文件上传 | 10 MiB 阈值自动切换分片上传，支持并发分片、进度、暂停/继续、取消与秒传 |
+| 文件上传 | 浏览器使用短期预签名 URL 直传 MinIO；统一 multipart 流程支持并发分片、进度、暂停/继续、取消、秒传及合并后 SHA-256 复核 |
 | 在线预览 | 支持图片轮播、音视频、PDF、文本和 Markdown；Markdown 内容经 DOMPurify 清洗 |
 | 搜索与整理 | 文件搜索、搜索历史、最近访问、类型分类、收藏夹和重复文件检测 |
 | 安全分享 | 分享链接、可选提取码、有效期、下载权限以及提取码暴力破解防护 |
@@ -55,31 +55,38 @@ Go Cloud Storage 是一个前后端分离的私有云存储项目，产品界面
 | 下载 | 普通下载、Range 分段下载、预签名直链和批量 ZIP 下载 |
 | 实时体验 | SSE 通知、上传队列、存储配额展示、浅色/深色主题和常用快捷键 |
 | 账户安全 | HttpOnly Cookie 会话、Access/Refresh Token、CSRF 校验、接口限流和密码重置 |
+| AI 能力（开发中） | TXT/Markdown 异步向量索引、状态/重建、受鉴权的语义搜索 API，以及可切换的前端内容搜索结果页；问答尚未开放 |
 
 常用快捷键：`Ctrl/Cmd + U` 上传、`Ctrl/Cmd + F` 搜索、`Ctrl/Cmd + A` 全选，按 `?` 查看快捷键帮助。
 
 ## 架构
 
-后端采用单仓库微服务结构。网关及六个服务各自拥有独立入口与私有实现，七个进程可独立构建和启动，业务数据由四个独立 schema 和数据库账号管理；开发环境默认共用一个 MySQL 实例。服务之间通过内部 HTTP 和 RabbitMQ 协作。
+后端采用单仓库微服务结构。网关、六个基础业务服务及 AI API/Worker 各自拥有独立入口与私有实现，九个进程可独立构建和启动。业务数据由五个独立 schema 和数据库账号管理；开发环境默认共用一个 MySQL 实例。服务之间通过内部 HTTP 和 RabbitMQ 协作。
 
 ```mermaid
 flowchart LR
     Web["Vue 3 Web"] -->|"同源 /api"| Gateway["Gin Gateway"]
+    Web -.->|"短期预签名分片 PUT"| MinIO
     Gateway --> Auth["认证服务"]
     Gateway --> User["用户服务"]
     Gateway --> File["文件服务"]
     Gateway --> Share["分享服务"]
     Gateway --> Notify["通知服务 / SSE"]
+    Gateway --> AIAPI["AI API"]
     Auth -->|"凭据与会话校验"| User
     Share -->|"文件与分享版本校验"| File
     User --> Storage["存储服务"]
-    File --> Storage
+    File -->|"上传会话、签名与合并"| Storage
     Share --> Storage
     Storage --> MinIO[("MinIO")]
     User --> UserDB[("cloudbox_user")]
     File --> FileDB[("cloudbox_file")]
     Share --> ShareDB[("cloudbox_share")]
     Notify --> NotifyDB[("cloudbox_notification")]
+    AIAPI --> AIDB[("cloudbox_ai")]
+    AIWorker["AI Worker"] --> AIDB
+    AIWorker --> Qdrant[("Qdrant")]
+    AIWorker --> Storage
     Auth --> Redis[("Redis")]
     File --> Redis
     Notify --> Redis
@@ -87,6 +94,7 @@ flowchart LR
     Share -->|"事务 Outbox"| MQ
     MQ --> Share
     MQ --> Notify
+    MQ --> AIWorker
 ```
 
 | 服务 | 职责与数据归属 |
@@ -98,17 +106,19 @@ flowchart LR
 | storage-service | MinIO 对象操作、分片、Range、缩略图和预签名 URL；不访问业务数据库 |
 | share-service | 分享链接、提取码、有效期与统计；拥有分享库 |
 | notification-service | 站内通知持久化及 SSE 推送；拥有通知库 |
+| ai-service | API 提供索引状态与重建入口；Worker 消费文件事件、解析文本并维护 Qdrant；拥有 AI 库 |
 
 - **可靠事件**：业务数据与 Outbox 同事务提交，RabbitMQ 确认投递，消费者使用 Inbox 去重。
 - **文件生命周期**：删除递增分享版本，防止消息延迟导致旧链接复活；永久删除通过持久化任务重试物理对象清理。
-- **依赖**：微服务模式要求 Redis 和 RabbitMQ；Redis 保存会话、分片状态和搜索历史，并用于通知实例间分发。
+- **上传数据面**：文件字节由浏览器使用 15 分钟预签名 URL 直接写入私有 MinIO；Gateway、File Service 和 Storage Service 只处理鉴权、会话、签名、ETag 确认与合并控制。合并后重新计算完整 SHA-256，前端凭据不会发送到对象存储域名。
+- **依赖**：微服务模式要求 Redis 和 RabbitMQ；启用 AI Worker 时还需要 Qdrant。Redis 保存会话、分片状态和搜索历史，并用于通知实例间分发。
 - **代码边界**：每个服务的业务、模型、仓储、HTTP 接口与启动装配位于自己的 `internal/`，Go 编译器禁止跨服务导入。共用一个 `go.mod`，公共包只包含协议、通用端口与基础设施，不包含共享业务模型。`backend/architecture` 的测试持续检查依赖边界。
 
 认证使用 Redis 保存每个账号的当前会话 ID；重新登录会替换旧会话，退出会同时撤销 Access/Refresh Token。Redis 不可用时认证失败关闭，返回 503，不清除客户端 Cookie。升级到会话 ID 版本后，旧令牌需要重新登录；更新时应同步替换所有认证服务和文件服务实例，避免旧实例继续使用旧的撤销或分片清理规则。
 
 分享下载、预览及缩略图的签名时长限制在分享剩余有效期以内。取消分享会阻止新签名，但已发出的对象存储直链仍可用至其签名到期。SSE 每个服务实例最多 5000 条连接、每用户最多 8 条连接。
 
-本次不包含 AI、向量库、文件夹分享或完整文件版本历史。详细服务协议见 [微服务说明](backend/services/README.md)，旧数据迁移与回退要求见 [迁移指南](deploy/MIGRATION.md)。
+AI 当前完成索引基础闭环、后端语义搜索 API 和前端内容搜索结果页：TXT/Markdown 上传与恢复事件、租约领取、失败退避、Qdrant 入库/删除清理、文件详情索引状态与手动重建、用户级检索过滤与文件版本复核，并提供 OpenAI-compatible Embedding Adapter。用户可从原文件名搜索结果切换到 AI 内容搜索，查看命中片段、相关度并预览源文件；恢复文件会通过事务 Outbox 自动建立新版本索引。Compose 默认配置为百炼 `qwen3.7-text-embedding`、1024 维、每批 20 条，API Key 必须通过环境变量注入；固定 30 条中文评测集已取得 Recall@5 1.000、MRR@5 0.9833。由合成 `file.uploaded.v1` 事件驱动的真实基础设施流水线，以及浏览器直传 TXT → Outbox/RabbitMQ → 百炼 Embedding → Qdrant → 索引就绪 → AI 内容搜索命中的完整 UI 链路均已通过本地隔离验收。按当前精简版范围，单文件问答和 PDF/DOCX 解析暂不开发，详见 [AI MVP 开发设计](docs/AI_MVP_DEVELOPMENT.md)。文件夹分享和完整文件版本历史也不在当前范围。
 
 ## 技术栈
 
@@ -117,7 +127,7 @@ flowchart LR
 | Web | Vue 3、Vue Router 4、Vuex 4、Element Plus、Axios |
 | 内容与上传 | Marked、DOMPurify、SparkMD5 |
 | API | Go 1.25.6、Gin、GORM、Viper、slog |
-| 数据 | MySQL 8、Redis、MinIO、RabbitMQ |
+| 数据 | MySQL 8、Redis、MinIO、RabbitMQ、Qdrant（AI 可选） |
 | 工程化 | Vue CLI 5、Go Modules、npm、Docker Compose、GitHub Actions |
 
 ## 快速开始
@@ -128,7 +138,7 @@ flowchart LR
 
 | 依赖 | 用途 |
 | --- | --- |
-| Docker 与 Compose v2 | 构建七个后端服务，并运行 MySQL 8.0、Redis 7、RabbitMQ 3.13、MinIO |
+| Docker 与 Compose v2 | 构建九个后端进程，并运行 MySQL 8.0、Redis 7、RabbitMQ 3.13、MinIO、Qdrant |
 | Node.js 20 或更高、npm | 安装和运行 Vue 前端 |
 | Go 1.25.6 | 仅宿主机开发、测试或不使用容器构建时需要 |
 | Python 3 | 仅运行自动化集成测试和迁移演练时需要 |
@@ -150,11 +160,14 @@ cp deploy/.env.example deploy/.env
 
 ```bash
 docker compose --env-file deploy/.env -f deploy/compose.yaml config --quiet
-docker compose --env-file deploy/.env -f deploy/compose.yaml up --build -d
+COMPOSE_BAKE=false COMPOSE_PARALLEL_LIMIT=1 docker compose --env-file deploy/.env -f deploy/compose.yaml build
+docker compose --env-file deploy/.env -f deploy/compose.yaml up --no-build -d
 docker compose --env-file deploy/.env -f deploy/compose.yaml ps
 ```
 
-Compose 在全新数据卷中创建四个数据库及独立账号，服务通过开发用 AutoMigrate 创建所属表。**已有数据必须先按 [迁移指南](deploy/MIGRATION.md) 备份并迁移，不要用包含 DROP TABLE 的 `db.sql` 升级现有数据库。**
+Dockerfile 已将 Go 编译固定为单任务、最多 1 个 CPU 核。开发 AI 功能时优先只启动基础设施并在宿主机运行目标服务；不要反复全量构建所有微服务。
+
+Compose 在全新数据卷中创建五个数据库及独立账号，服务通过开发用 AutoMigrate 创建所属表。已有 MySQL 数据卷不会重新执行初始化脚本，需手动创建 `cloudbox_ai` 及账号并应用 [AI 索引迁移](deploy/migrations/20261203_ai_index.sql)。**已有数据必须先按 [迁移指南](deploy/MIGRATION.md) 备份并迁移，不要用包含 DROP TABLE 的 `db.sql` 升级现有数据库。**
 
 - 网关：`http://localhost:8081`。
 - MinIO S3：`http://localhost:9000`；控制台：`http://localhost:9001`。
@@ -203,7 +216,8 @@ go-cloud-storage/
 │   │   ├── file-service/       # 文件业务、分片、配额、回收站及文件库仓储
 │   │   ├── storage-service/    # 对象 HTTP 接口与 MinIO 适配器
 │   │   ├── share-service/      # 分享业务、分享库及文件 RPC 客户端
-│   │   └── notification-service/ # 通知业务、通知库与事件消费者
+│   │   ├── notification-service/ # 通知业务、通知库与事件消费者
+│   │   └── ai-service/         # AI API/Worker、索引任务、解析与向量适配器
 │   ├── pkg/
 │   │   ├── contracts/         # 服务间 HTTP DTO，无 ORM 模型
 │   │   ├── rpc/               # 内部 RPC 客户端、鉴权与请求校验
@@ -256,7 +270,7 @@ backend/services/file-service/
 | 认证 | `POST /login`、`/register`、`/refresh-token`、`/logout`，`GET /me` |
 | 用户 | `PUT /user/update`、`/user/password`，`POST /user/avatar`，`GET /user/stats` |
 | 文件 | `/file/list`、`/upload`、`/create-folder`、`/move`、`/copy`、`/rename`、`/search` |
-| 分片上传 | `/file/chunk/init`、`/upload`、`/merge`、`/cancel`、`/progress` |
+| 分片上传 | `/file/chunk/init`、`/sign`、`/confirm`、`/merge`、`/cancel`、`/progress`；`/upload` 仅保留旧客户端兼容 |
 | 预览与下载 | `GET /file/preview/:id`、`/preview-stream/:id`、`/download/:id`，`POST /download-batch` |
 | 收藏与分类 | `/favorite`、`/category/files`、`/file/recent`、`/file/duplicates` |
 | 回收站 | `/recycle` 及单个/批量恢复、永久删除接口 |
@@ -269,6 +283,7 @@ backend/services/file-service/
 
 - Access Token 与 Refresh Token 默认写入 `HttpOnly` Cookie，写操作同时校验 CSRF Token。
 - MinIO Bucket 强制保持私有，外部访问使用受控接口或短期预签名 URL。
+- `GCS_MINIO_CORS_ORIGINS` 必须配置为实际前端 Origin；浏览器直传不携带应用 Cookie、JWT 或 CSRF Header，签名 URL 仅绑定单个 UploadID、对象键和分片编号。
 - Markdown 预览在插入 DOM 前使用 DOMPurify 清洗，降低存储型 XSS 风险。
 - 日志只记录请求路径而不记录查询字符串，避免令牌等敏感参数进入日志。
 - 配置模板不含真实凭据；`backend/conf/*.yaml` 与本地 `.env*` 不应提交到仓库。
@@ -313,3 +328,7 @@ python3 scripts/integration/compose_deployment_smoke.py
 ## 许可证
 
 当前仓库尚未提交许可证文件。在许可证明确之前，仓库公开可见不等于自动授予复制、修改或分发权限。
+
+对象清理与消息重试的运维说明见 [服务运行说明](backend/services/README.md#2026-10-21-可靠性更新)；新增[只读对象对账工具](backend/tools/object-reconcile/README.md)，支持孤儿候选、缺失对象和重复扫描对比。已有部署需先执行用户库的[头像清理表迁移](deploy/migrations/20261021_avatar_deletion.sql)。
+
+账号与头像输入校验、持久化密码重置邮件任务见[服务运行说明](backend/services/README.md#2026-12-02-账号与头像输入修复)。关闭 AutoMigrate 的已有环境还需执行[密码重置邮件任务迁移](deploy/migrations/20261027_reset_email_job.sql)。

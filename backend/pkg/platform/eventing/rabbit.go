@@ -57,12 +57,23 @@ func topology(ch *amqp.Channel) error {
 	if err := ch.QueueBind("cloudbox.dead", "", Exchange+".dead", false, nil); err != nil {
 		return err
 	}
-	for queue, keys := range map[string][]string{"cloudbox.notification": {"file.uploaded.v1", "file.shared.v1"}, "cloudbox.share": {"file.deleted.v1"}} {
+	for queue, keys := range map[string][]string{
+		"cloudbox.notification": {"file.uploaded.v1", "file.shared.v1"},
+		"cloudbox.share":        {"file.deleted.v1"},
+		"cloudbox.ai":           {"file.uploaded.v1", "file.deleted.v1", "file.restored.v1"},
+	} {
 		if _, err := ch.QueueDeclare(queue, true, false, false, false, amqp.Table{"x-dead-letter-exchange": Exchange + ".dead"}); err != nil {
 			return err
 		}
 		for _, key := range keys {
 			if err := ch.QueueBind(queue, key, Exchange, false, nil); err != nil {
+				return err
+			}
+		}
+		for i, delay := range retryDelays {
+			if _, err := ch.QueueDeclare(retryQueue(queue, i), true, false, false, false, amqp.Table{
+				"x-message-ttl": int64(delay / time.Millisecond), "x-dead-letter-exchange": "", "x-dead-letter-routing-key": queue,
+			}); err != nil {
 				return err
 			}
 		}
@@ -151,6 +162,10 @@ func consume(ctx context.Context, address, queue string, handle func(context.Con
 	if err = ch.Qos(1, 0, false); err != nil {
 		return err
 	}
+	if err = ch.Confirm(false); err != nil {
+		return err
+	}
+	returns := ch.NotifyReturn(make(chan amqp.Return, 1))
 	deliveries, err := ch.Consume(queue, "", false, false, false, false, nil)
 	if err != nil {
 		return err
@@ -163,23 +178,28 @@ func consume(ctx context.Context, address, queue string, handle func(context.Con
 			if !ok {
 				return amqp.ErrClosed
 			}
-			var event ports.Event
-			if json.Unmarshal(d.Body, &event) != nil || event.ID == "" || event.Type == "" {
-				_ = d.Nack(false, false)
-				continue
-			}
-			if err = handle(ctx, event); err != nil {
-				if errors.Is(err, ErrInvalidEvent) {
-					_ = d.Nack(false, false)
-					continue
+			err = handleDelivery(ctx, queue, d, handle, func(target string, msg amqp.Publishing) error {
+				publishCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+				defer cancel()
+				confirmation, err := ch.PublishWithDeferredConfirmWithContext(publishCtx, "", target, true, false, msg)
+				if err != nil {
+					return err
 				}
-				_ = d.Nack(false, true)
-				if !pause(ctx, time.Second) {
+				ok, err := confirmation.WaitContext(publishCtx)
+				if err != nil {
+					return err
+				}
+				if !ok {
+					return amqp.ErrClosed
+				}
+				select {
+				case <-returns:
+					return errors.New("retry message unroutable")
+				default:
 					return nil
 				}
-				continue
-			}
-			if err = d.Ack(false); err != nil {
+			})
+			if err != nil {
 				return err
 			}
 		}

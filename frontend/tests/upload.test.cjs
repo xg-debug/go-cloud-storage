@@ -3,6 +3,16 @@ const fs = require('node:fs')
 const path = require('node:path')
 const test = require('node:test')
 
+const fileApiSource = fs.readFileSync(path.join(__dirname, '../src/api/file.js'), 'utf8')
+
+test('file bytes use presigned object-storage PUT without API credentials', () => {
+  assert.match(fileApiSource, /url:\s*['"]\/file\/chunk\/sign['"]/)
+  assert.match(fileApiSource, /url:\s*['"]\/file\/chunk\/confirm['"]/)
+  assert.match(fileApiSource, /axios\.put\(url, chunk/)
+  assert.match(fileApiSource, /withCredentials:\s*false/)
+  assert.match(fileApiSource, /response\.headers\?\.get\?\.\(['"]etag['"]\)/)
+})
+
 function deferred() {
   let resolve
   let reject
@@ -34,7 +44,7 @@ function loadUploadModule(mocks) {
   const filePath = path.join(__dirname, '..', 'src', 'store', 'modules', 'upload.js')
   let source = fs.readFileSync(filePath, 'utf8')
   source = source
-    .replace("import { uploadFile, chunkUploadInit, chunkUploadPart, chunkUploadMerge, chunkUploadCancel } from '@/api/file'\n", '')
+    .replace("import { chunkUploadInit, chunkUploadSign, uploadChunkDirect, chunkUploadConfirm, chunkUploadMerge, chunkUploadCancel } from '@/api/file'\n", '')
     .replace("import { sha256File } from '@/utils/sha256'\n", '')
     .replace('export default', 'module.exports =')
 
@@ -42,9 +52,10 @@ function loadUploadModule(mocks) {
   const factory = new Function(
     'module',
     'exports',
-    'uploadFile',
     'chunkUploadInit',
-    'chunkUploadPart',
+    'chunkUploadSign',
+    'uploadChunkDirect',
+    'chunkUploadConfirm',
     'chunkUploadMerge',
     'chunkUploadCancel',
     'sha256File',
@@ -53,9 +64,10 @@ function loadUploadModule(mocks) {
   factory(
     module,
     module.exports,
-    mocks.uploadFile,
     mocks.chunkUploadInit,
-    mocks.chunkUploadPart,
+    mocks.chunkUploadSign,
+    mocks.uploadChunkDirect,
+    mocks.chunkUploadConfirm,
     mocks.chunkUploadMerge,
     mocks.chunkUploadCancel,
     mocks.sha256File
@@ -89,19 +101,20 @@ function createHarness(uploadModule) {
   return { state, context }
 }
 
-test('pause and immediate resume do not start a duplicate normal upload run', async () => {
+test('pause and immediate resume do not start a duplicate direct upload run', async () => {
   const uploads = []
   const firstUpload = deferred()
   const secondUpload = deferred()
   const uploadModule = loadUploadModule({
     sha256File: async () => 'hash-normal',
-    uploadFile: (form, onProgress, config) => {
+    chunkUploadSign: async () => ({url: 'https://objects.test/part'}),
+    uploadChunkDirect: (url, chunk, onProgress, config) => {
       const run = uploads.length === 0 ? firstUpload : secondUpload
-      uploads.push({ form, config })
+      uploads.push({ url, chunk, config })
       return run.promise
     },
     chunkUploadInit: async () => ({ finished: false, uploadedChunks: [] }),
-    chunkUploadPart: async () => {},
+    chunkUploadConfirm: async () => {},
     chunkUploadMerge: async () => {},
     chunkUploadCancel: async () => {}
   })
@@ -118,7 +131,7 @@ test('pause and immediate resume do not start a duplicate normal upload run', as
 
   firstUpload.reject(new DOMException('Aborted', 'AbortError'))
   await eventually(() => assert.equal(uploads.length, 2))
-  secondUpload.resolve({})
+  secondUpload.resolve('etag-2')
   await eventually(() => assert.equal(state.tasks[0].status, 'completed'))
 })
 
@@ -128,16 +141,17 @@ test('chunked retry waits until all stale parallel chunks have settled', async (
   const mergeRun = deferred()
   const uploadModule = loadUploadModule({
     sha256File: async () => 'hash-chunked',
-    uploadFile: async () => {},
     chunkUploadInit: async () => {
       initCalls += 1
       return { finished: false, uploadedChunks: [] }
     },
-    chunkUploadPart: () => {
+    chunkUploadSign: async () => ({url: 'https://objects.test/part'}),
+    uploadChunkDirect: () => {
       const run = deferred()
       partRuns.push(run)
       return run.promise
     },
+    chunkUploadConfirm: async () => {},
     chunkUploadMerge: () => mergeRun.promise,
     chunkUploadCancel: async () => {}
   })
@@ -154,12 +168,12 @@ test('chunked retry waits until all stale parallel chunks have settled', async (
   assert.equal(initCalls, 1)
   assert.equal(state.tasks[0].status, 'pending')
 
-  partRuns[0].resolve({})
-  partRuns[1].resolve({})
-  partRuns[2].resolve({})
+  partRuns[0].resolve('etag-0')
+  partRuns[1].resolve('etag-1')
+  partRuns[2].resolve('etag-2')
   await eventually(() => assert.equal(initCalls, 2))
 
-  partRuns.slice(3).forEach(run => run.resolve({}))
+  partRuns.slice(3).forEach((run, index) => run.resolve(`etag-retry-${index}`))
   mergeRun.resolve({})
   await eventually(() => assert.equal(state.tasks[0].status, 'completed'))
 })
@@ -168,9 +182,10 @@ test('cancelAll waits for known chunk upload cleanup before logout continues', a
   const cleanup = deferred()
   const uploadModule = loadUploadModule({
     sha256File: async () => 'hash-chunked',
-    uploadFile: async () => {},
     chunkUploadInit: async () => ({ finished: false, uploadedChunks: [] }),
-    chunkUploadPart: async () => {},
+    chunkUploadSign: async () => ({url: 'https://objects.test/part'}),
+    uploadChunkDirect: async () => 'etag',
+    chunkUploadConfirm: async () => {},
     chunkUploadMerge: async () => {},
     chunkUploadCancel: () => cleanup.promise
   })

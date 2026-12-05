@@ -77,5 +77,5 @@ func Run() error {
 	return server.Run(ctx, fmt.Sprintf(":%d", cfg.Server.Port), handler)
 }
 func migrate(db *gorm.DB) error {
-	return db.AutoMigrate(&domain.User{}, &domain.PasswordResetToken{})
+	return db.AutoMigrate(&domain.User{}, &domain.PasswordResetToken{}, &domain.AvatarDeletion{}, &domain.ResetEmailJob{})
 }

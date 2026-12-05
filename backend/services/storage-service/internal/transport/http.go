@@ -87,6 +87,13 @@ func NewHandler(storage ports.Storage, token string, maxBody int64) (http.Handle
 			out.Value, err = storage.PresignedGetPreviewURL(ctx, input.Key, input.Expiry)
 		case "presign/download":
 			out.Value, err = storage.PresignedDownloadURL(ctx, input.Key, input.FileName, input.Expiry)
+		case "presign/upload-part":
+			signer, ok := storage.(ports.MultipartUploadSigner)
+			if !ok {
+				err = errors.New("storage does not support direct multipart upload")
+				break
+			}
+			out.Value, err = signer.PresignedUploadPartURL(ctx, input.Key, input.UploadID, input.PartNumber, input.Expiry)
 		case "presign/stored":
 			out.Value = storage.PresignStoredObjectURL(ctx, input.StoredURL, input.Expiry)
 		case "delete":
@@ -126,6 +133,9 @@ func validRequest(op string, in storagehttp.Request) bool {
 	}
 	if op == "presign/stored" {
 		return len(in.StoredURL) <= 8192
+	}
+	if op == "presign/upload-part" {
+		return validKey(in.Key) && in.UploadID != "" && len(in.UploadID) <= 1024 && in.PartNumber >= 1 && in.PartNumber <= 10000
 	}
 	if op == "delete-many" {
 		if len(in.Keys) > 10000 {

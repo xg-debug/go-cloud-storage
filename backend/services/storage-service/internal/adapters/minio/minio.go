@@ -13,9 +13,11 @@ import (
 	"log"
 	"mime"
 	"mime/multipart"
+	"net/http"
 	"net/url"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -96,7 +98,6 @@ func NewMinioService(cfg *config.MinioConfig) (*MinioService, error) {
 		// 部分对象存储不支持该规则，失败仅告警不阻断启动
 		log.Printf("warn: failed to set abort-multipart lifecycle rule: %v\n", err)
 	}
-
 	return &MinioService{
 		client:   minioClient,
 		signer:   signer,
@@ -211,6 +212,20 @@ func (s *MinioService) PresignedDownloadURL(ctx context.Context, objectKey, file
 		reqParams.Set("response-content-disposition", mime.FormatMediaType("attachment", map[string]string{"filename": fileName}))
 	}
 	u, err := s.signer.PresignedGetObject(ctx, s.bucket, objectKey, expiry, reqParams)
+	if err != nil {
+		return "", err
+	}
+	return u.String(), nil
+}
+
+func (s *MinioService) PresignedUploadPartURL(ctx context.Context, objectKey, uploadID string, partNumber int, expiry time.Duration) (string, error) {
+	if objectKey == "" || uploadID == "" || partNumber < 1 || partNumber > 10000 || expiry < time.Second || expiry > time.Hour {
+		return "", errors.New("无效的分片上传签名参数")
+	}
+	params := make(url.Values)
+	params.Set("uploadId", uploadID)
+	params.Set("partNumber", strconv.Itoa(partNumber))
+	u, err := s.signer.Presign(ctx, http.MethodPut, s.bucket, objectKey, expiry, params)
 	if err != nil {
 		return "", err
 	}

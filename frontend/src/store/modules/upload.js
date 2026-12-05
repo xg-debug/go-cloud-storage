@@ -1,8 +1,7 @@
-import { uploadFile, chunkUploadInit, chunkUploadPart, chunkUploadMerge, chunkUploadCancel } from '@/api/file'
+import { chunkUploadInit, chunkUploadSign, uploadChunkDirect, chunkUploadConfirm, chunkUploadMerge, chunkUploadCancel } from '@/api/file'
 import { sha256File } from '@/utils/sha256'
 
 const CHUNK_SIZE = 10 * 1024 * 1024
-const CHUNK_THRESHOLD = 10 * 1024 * 1024
 const MAX_CONCURRENT_CHUNKS = 3
 const HASH_CHUNK_SIZE = 4 * 1024 * 1024
 
@@ -18,10 +17,6 @@ function isAbortError(err) {
 
 function getAbortSignal(state, taskId) {
   return state.tasks.find(t => t.id === taskId)?.cancelController?.signal
-}
-
-function throwIfAborted(signal) {
-  if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
 }
 
 // 上传请求统一静默错误（业务错误由队列面板展示，避免 toast 刷屏）
@@ -79,19 +74,20 @@ export default {
     async addToQueue({ commit, dispatch }, { files, parentId }) {
       for (const file of files) {
         if (!file || !file.name) continue
-        const isChunked = file.size >= CHUNK_THRESHOLD
         const task = {
           id: genId(),
           fileName: file.name,
           fileSize: file.size,
           progress: 0,
           status: 'pending',
-          type: isChunked ? 'chunked' : 'normal',
+          // A small file is one final multipart part, so no file bytes need to
+          // traverse Gateway/File/Storage Service.
+          type: 'chunked',
           file,
           parentId,
           fileHash: '',
           uploadedChunks: [],
-          totalChunks: isChunked ? Math.ceil(file.size / CHUNK_SIZE) : 0,
+          totalChunks: Math.ceil(file.size / CHUNK_SIZE),
           error: null,
           cancelController: null,
           chunkQueue: []
@@ -129,11 +125,7 @@ export default {
       commit('UPDATE_TASK', { id: taskId, updates: { status: 'uploading', running: true, error: null, cancelController } })
 
       try {
-        if (task.type === 'chunked') {
-          await dispatch('uploadChunked', taskId)
-        } else {
-          await dispatch('uploadNormal', taskId)
-        }
+        await dispatch('uploadChunked', taskId)
         // 成功后释放大对象与分片列表引用（仅保留任务摘要用于展示）
         commit('UPDATE_TASK', { id: taskId, updates: { status: 'completed', progress: 100, file: null, uploadedChunks: [], cancelController: null } })
       } catch (err) {
@@ -155,31 +147,6 @@ export default {
         commit('UPDATE_TASK', { id: taskId, updates: { running: false, cleanupRequested: false, cancelController: null } })
         dispatch('processQueue')
       }
-    },
-
-    async uploadNormal({ commit, state }, taskId) {
-      const task = state.tasks.find(t => t.id === taskId)
-      if (!task) return
-      const runSignal = task.cancelController.signal
-
-      const fileHash = await calcSHA256(task.file, state, taskId, commit, 0, 5)
-      throwIfAborted(runSignal)
-      commit('UPDATE_TASK', { id: taskId, updates: { fileHash } })
-
-      await new Promise((resolve, reject) => {
-        throwIfAborted(runSignal)
-        const form = new FormData()
-        form.append('file', task.file)
-        form.append('parentId', task.parentId)
-        form.append('fileHash', fileHash)
-
-        uploadFile(form, (e) => {
-          const t = state.tasks.find(t => t.id === taskId)
-          if (!t || t.status === 'paused' || t.status === 'cancelled') return
-          const pct = 5 + Math.round((e.loaded * 95) / e.total)
-          commit('UPDATE_TASK', { id: taskId, updates: { progress: pct } })
-        }, silentConfig(state, taskId, runSignal)).then(() => resolve()).catch(reject)
-      })
     },
 
     async uploadChunked({ commit, state, dispatch }, taskId) {
@@ -236,12 +203,14 @@ export default {
       updateProgress()
 
       // 单个分片上传（含瞬时错误自动重试）
-      const uploadChunkWithRetry = async (form) => {
+      const uploadChunkWithRetry = async (index, chunk) => {
         const maxRetries = 2
         const delays = [1000, 3000]
         for (let attempt = 0; ; attempt++) {
           try {
-            await chunkUploadPart(form, () => {}, silentConfig(state, taskId, runSignal))
+            const signed = await chunkUploadSign(fileHash, index, silentConfig(state, taskId, runSignal))
+            const etag = await uploadChunkDirect(signed.url, chunk, () => {}, {signal: runSignal})
+            await chunkUploadConfirm({fileHash, chunkIndex: index, etag, chunkSize: chunk.size}, silentConfig(state, taskId, runSignal))
             return
           } catch (e) {
             checkState() // 暂停/取消优先于重试
@@ -275,12 +244,7 @@ export default {
                   const end = Math.min(task.file.size, start + CHUNK_SIZE)
                   const chunk = task.file.slice(start, end)
 
-                  const form = new FormData()
-                  form.append('fileHash', fileHash)
-                  form.append('chunkIndex', idx)
-                  form.append('chunk', chunk)
-
-                  await uploadChunkWithRetry(form)
+                  await uploadChunkWithRetry(idx, chunk)
 
                   checkState()
                   uploadedSet.add(idx)

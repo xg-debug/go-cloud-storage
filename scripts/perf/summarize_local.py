@@ -11,7 +11,7 @@ def main():
  groups=defaultdict(list)
  for row in rows:groups[(row['mode'],row['concurrency'],row['requested_duration_seconds'])].append(row)
  lines=['# 本地七服务压力测试结果','',f"应用提交：`{env['app_commit']}`；采样开始：{env['created_at']}。",'',
- '## 环境与方法','',f"- {env['os']}，本机 {env['host_cpu_count']} 逻辑核；Docker {env['docker']['ServerVersion']}，分配 {env['docker']['NCPU']} CPU / {env['docker']['MemTotal']/1024**3:.2f} GiB 内存。",
+ '## 环境与方法','',f"- 主机 CPU：{env.get('host_cpu_model','见 environment.json')}，主机内存 {env.get('host_memory_bytes',0)/1024**3:.0f} GiB；容器架构见 environment.json（本次均为原生 arm64）。",f"- {env['os']}，本机 {env['host_cpu_count']} 逻辑核；Docker {env['docker']['ServerVersion']}，分配 {env['docker']['NCPU']} CPU / {env['docker']['MemTotal']/1024**3:.2f} GiB 内存。",
  f"- 七服务及 MySQL、Redis、RabbitMQ、MinIO 与 Python 负载发生器同机运行；单测试账号、1 GiB 配额；每用户限流 RPS={env['rate_limit_rps']}（0 表示仅此隔离环境关闭）。",
  f"- 数据库池配置：`{env.get('database_pools', {'all':{'max_open':10,'max_idle':3}})}`。具体窗口与样本数见下表；写入为固定样本，第二轮读并发顺序反转。",
  '- 读同一个热缓存的 1 MiB 对象，Range 固定前 1 MiB；普通上传约 1 MiB，分片上传约 20 MiB、分片 5 MiB、每文件分片并行度 3；写入字节随机化避免秒传。',
@@ -48,7 +48,7 @@ def main():
  '## 已发现的问题与边界','',
  '- 修复前网关在持续并发下出现 `connect: cannot assign requested address` 并返回 502。网关、RPC、存储客户端扩大了空闲连接池；新增真实并发批次连接复用测试。修复前原始样本另存 `../2026-10-20-before-pool-fix/`。',
  '- 修复前开启每用户 1000 RPS 限流，修复后容量矩阵关闭该限制，因此不能把两组 QPS 的差值全部归因于连接池修改。部署模板默认仍为每用户 50 RPS。',
- '- 小数据库池（maxOpen=10/maxIdle=3）的持续认证读取仍出现 503，且部分依赖错误被误报为“用户不存在”；该错误归类已在后续提交中修复并单独回归测试，性能样本仍来自上面列出的原应用提交。另行保存扩大空闲数据库池的对照结果，不能把本矩阵称为全档零错误。',
+ '- 小数据库池（maxOpen=10/maxIdle=3）的持续认证读取仍出现 503，且部分依赖错误被误报为“用户不存在”；该错误归类已在后续提交中修复并单独回归测试，性能样本仍来自上面列出的原应用提交。另行保存扩大空闲数据库池的对照结果，不能把原始小池矩阵称为全档零错误。',
  '- 测试脚本修正了上传业务错误误计成功及不允许的 .bin 文件名；这些属于原压测工具问题。',
  '- 同机热缓存、单账号、短读窗口/小写样本，不代表生产最大 QPS、带宽或并发用户数。并发数是正在执行的操作数，不是在线用户数。',
  '- 未覆盖多机网络/TLS、真实大目录、大文件长时间稳态、多租户、SSE 长连接容量、混合读写、数小时内存稳定性或生产备份恢复。',

@@ -46,7 +46,7 @@ func (r *userRepo) Update(user *domain.User) error {
 
 func (r *userRepo) EmailExists(email string) (bool, error) {
 	var count int64
-	err := r.db.Where("email = ?", email).Count(&count).Error
+	err := r.db.Model(&domain.User{}).Where("email = ?", email).Count(&count).Error
 	return count > 0, err
 }
 

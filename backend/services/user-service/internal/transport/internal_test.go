@@ -20,10 +20,13 @@ type identityStub struct {
 }
 
 func (u *identityStub) AuthenticateUser(string, string) (*domain.User, error) {
-	return &domain.User{Id: 7, Password: "private-hash", RootFolderId: "root"}, nil
+	return &domain.User{Id: 7, Password: "private-hash", RootFolderId: "root"}, u.err
 }
-func (u *identityStub) ValidateSession(int, string) error { return u.err }
-func (u *identityStub) RootFolderID(int) (string, error)  { return "root", nil }
+func (u *identityStub) ValidateSession(int, string) error         { return u.err }
+func (u *identityStub) RootFolderID(int) (string, error)          { return "root", nil }
+func (u *identityStub) RegisterUser(string, string, string) error { return u.err }
+func (u *identityStub) ForgotPassword(string) error               { return u.err }
+func (u *identityStub) ResetPassword(string, string) error        { return u.err }
 func TestUserRPCContract(t *testing.T) {
 	utils.InitJWTSecret(strings.Repeat("s", 32))
 	u := &identityStub{}
@@ -34,7 +37,7 @@ func TestUserRPCContract(t *testing.T) {
 		op   string
 		err  error
 		code int
-	}{{"authenticate", nil, 200}, {"session", nil, 200}, {"session", contracts.ErrSessionInvalid, 401}, {"session", errors.New("database offline"), 503}} {
+	}{{"register", application.ErrInvalidInput, 400}, {"register", application.ErrAccountConflict, 409}, {"register", errors.New("db offline"), 503}, {"reset", application.ErrInvalidInput, 400}, {"reset", errors.New("db offline"), 503}, {"forgot", errors.New("db offline"), 503}, {"authenticate", nil, 200}, {"authenticate", application.ErrInvalidCredentials, 401}, {"authenticate", errors.New("db offline"), 503}, {"session", nil, 200}, {"session", contracts.ErrSessionInvalid, 401}, {"session", errors.New("database offline"), 503}} {
 		u.err = tc.err
 		req := httptest.NewRequest("POST", "/internal/v1/user/"+tc.op, strings.NewReader(`{"userId":7,"version":"v"}`))
 		req.Header.Set("Authorization", "Bearer "+token)

@@ -94,7 +94,7 @@ func (s *purgeStub) PurgeExpired(_ context.Context, ids []string) error { s.call
 
 func TestCleanupWithoutRabbitMQUsesExpiryCheckedPurge(t *testing.T) {
 	purge := &purgeStub{}
-	service := NewRecycleService(nil, recycleRepoStub{}, nil, purge, nil)
+	service := NewRecycleService(nil, recycleRepoStub{}, nil, purge, nil, nil)
 	n, err := service.DispatchExpiredPurgeJobs(context.Background(), 0)
 	if err != nil || n != 1 || purge.calls != 1 {
 		t.Fatalf("n=%d calls=%d err=%v", n, purge.calls, err)

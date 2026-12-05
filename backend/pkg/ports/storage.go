@@ -28,6 +28,12 @@ type CompletedPart struct {
 	ETag       string
 }
 
+// MultipartUploadSigner is an optional capability used by browser-direct
+// uploads. The signed URL is scoped to one object, upload ID and part number.
+type MultipartUploadSigner interface {
+	PresignedUploadPartURL(ctx context.Context, objectKey, uploadID string, partNumber int, expiry time.Duration) (string, error)
+}
+
 // Storage defines the object-storage capabilities required by the file module.
 // MinIO/S3/OSS implementations belong in infrastructure adapters.
 type Storage interface {

@@ -48,13 +48,19 @@ func RegisterUserInternal(r *gin.Engine, token string, users application.Identit
 			return
 		}
 		if err != nil {
-			if c.Param("action") == "session" && !errors.Is(err, application.ErrSessionInvalid) {
-				c.Status(503)
-			} else {
+			switch {
+			case errors.Is(err, application.ErrSessionInvalid), errors.Is(err, application.ErrInvalidCredentials):
 				c.Status(401)
+			case errors.Is(err, application.ErrInvalidInput):
+				c.Status(400)
+			case errors.Is(err, application.ErrAccountConflict):
+				c.Status(409)
+			default:
+				c.Status(503)
 			}
 			return
 		}
+
 		c.JSON(200, result)
 	})
 }

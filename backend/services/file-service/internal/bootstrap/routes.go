@@ -18,6 +18,7 @@ import (
 	ports "go-cloud-storage/backend/pkg/ports"
 	rpc "go-cloud-storage/backend/pkg/rpc"
 	sessioncache "go-cloud-storage/backend/services/file-service/internal/adapters/cache"
+	fileevents "go-cloud-storage/backend/services/file-service/internal/adapters/fileevents"
 	persistenceinfra "go-cloud-storage/backend/services/file-service/internal/adapters/persistence"
 	repository "go-cloud-storage/backend/services/file-service/internal/adapters/repository"
 	shareclient "go-cloud-storage/backend/services/file-service/internal/adapters/shareclient"
@@ -60,7 +61,7 @@ func setUp(ctx context.Context, db *gorm.DB, storage ports.Storage, cfg *config.
 	upload := application.NewUploadApplication(files, persistenceinfra.NewGormUploadQuotaRepository(db), transaction.NewGormTransactionManager(db), sessioncache.NewRedisUploadSessionStore(cache.GetClient(), 24*time.Hour, 48*time.Hour), storage, &eventing.Publisher{DB: db})
 	upload.StartChunkUploadCleanup(ctx)
 	purge := application.NewRecyclePurgeService(db, storage, recycleRepo, fileRepo, shareRepo, favoriteRepo, quotaRepo)
-	recycleService := application.NewRecycleService(db, recycleRepo, fileRepo, purge, nil)
+	recycleService := application.NewRecycleService(db, recycleRepo, fileRepo, purge, nil, &fileevents.RestorePublisher{})
 	startRecycleCleanupWorkers(ctx, recycleService, nil, &cfg.RabbitMQ)
 	go application.RunObjectCleanup(ctx, db, storage)
 	fileCtrl := transport.NewFileController(fileService, cfg, nil)
@@ -86,6 +87,8 @@ func setUp(ctx context.Context, db *gorm.DB, storage ports.Storage, cfg *config.
 		file.POST("/upload", uploadCtrl.UploadFile)
 		file.POST("/chunk/init", uploadCtrl.ChunkUploadInit)
 		file.POST("/chunk/upload", uploadCtrl.ChunkUploadPart)
+		file.POST("/chunk/sign", uploadCtrl.PrepareDirectChunkUpload)
+		file.POST("/chunk/confirm", uploadCtrl.ConfirmDirectChunkUpload)
 		file.POST("/chunk/merge", uploadCtrl.ChunkUploadMerge)
 		file.POST("/chunk/cancel", uploadCtrl.ChunkUploadCancel)
 		file.GET("/chunk/progress", uploadCtrl.GetChunkUploadProgress)

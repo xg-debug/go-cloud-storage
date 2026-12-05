@@ -10,6 +10,7 @@ import (
 	authrpc "go-cloud-storage/backend/pkg/auth"
 	contracts "go-cloud-storage/backend/pkg/contracts"
 	middleware "go-cloud-storage/backend/pkg/httpmiddleware"
+	"go-cloud-storage/backend/pkg/rpc"
 	"go-cloud-storage/backend/pkg/utils"
 )
 
@@ -56,7 +57,11 @@ func (c *LoginController) Login(ctx *gin.Context) {
 	// 调用认证服务
 	user, err := c.userService.AuthenticateUser(req.Account, req.Password)
 	if err != nil {
-		utils.Fail(ctx, http.StatusUnauthorized, "认证失败")
+		if rpc.AuthFailureStatus(err) == http.StatusServiceUnavailable {
+			ctx.AbortWithStatusJSON(503, gin.H{"code": 503, "message": "认证服务暂不可用，请稍后重试"})
+		} else {
+			utils.Fail(ctx, http.StatusUnauthorized, "认证失败")
+		}
 		return
 	}
 	version := user.SessionVersion
@@ -149,7 +154,7 @@ func (c *LoginController) Register(ctx *gin.Context) {
 	// 调用注册服务
 	err := c.userService.RegisterUser(req.Email, req.Password, req.PasswordConfirm)
 	if err != nil {
-		utils.Fail(ctx, http.StatusBadRequest, "注册失败")
+		AccountOperationFailure(ctx, err, "注册参数无效")
 		return
 	}
 	// 注册成功
@@ -200,4 +205,21 @@ func setCookie(ctx *gin.Context, name, value string, maxAge int, httpOnly bool) 
 
 func isSecureRequest(ctx *gin.Context) bool {
 	return ctx.Request.TLS != nil || ctx.GetHeader("X-Forwarded-Proto") == "https"
+}
+
+// Keep the existing business-error envelope for input/conflict errors; dependency
+// outages use real HTTP 503 so clients can distinguish a retryable outage.
+func AccountOperationFailure(ctx *gin.Context, err error, invalidMessage string) {
+	var response *rpc.RPCError
+	if errors.As(err, &response) {
+		if response.Status == 400 {
+			utils.Fail(ctx, 400, invalidMessage)
+			return
+		}
+		if response.Status == 409 {
+			utils.Fail(ctx, 409, "账号信息已被使用")
+			return
+		}
+	}
+	ctx.JSON(503, gin.H{"code": 503, "message": "服务暂不可用，请稍后重试"})
 }

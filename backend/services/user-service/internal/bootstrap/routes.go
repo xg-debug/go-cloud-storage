@@ -42,6 +42,8 @@ func setUp(ctx context.Context, db *gorm.DB, storage ports.Storage, cfg *config.
 		return group
 	}
 	mail := email.NewEmailService(cfg.SMTP.Host, cfg.SMTP.Port, cfg.SMTP.Username, cfg.SMTP.Password, cfg.SMTP.From)
+	go application.RunAvatarCleanup(ctx, db, storage)
+	go application.RunResetEmailWorker(ctx, db, mail, cfg.Server.PublicBaseURL)
 	users := application.NewIndependentUserService(db, storage, mail, cfg.Server.PublicBaseURL)
 	transport.RegisterUserInternal(ginServer, clients.Token, users)
 	ctrl := transport.NewUserController(users)

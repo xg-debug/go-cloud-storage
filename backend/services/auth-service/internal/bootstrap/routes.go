@@ -44,7 +44,7 @@ func setUp(ctx context.Context, cfg *config.Config, clients ServiceClients) (*gi
 			return
 		}
 		if err := users.ForgotPassword(in.Email); err != nil {
-			utils.Fail(c, 503, "服务暂不可用")
+			transport.AccountOperationFailure(c, err, "邮箱格式无效")
 			return
 		}
 		utils.Success(c, nil)
@@ -56,7 +56,7 @@ func setUp(ctx context.Context, cfg *config.Config, clients ServiceClients) (*gi
 			return
 		}
 		if err := users.ResetPassword(in.Token, in.Password); err != nil {
-			utils.Fail(c, 400, "重置失败")
+			transport.AccountOperationFailure(c, err, "重置链接无效、已过期或密码不符合要求")
 			return
 		}
 		utils.Success(c, nil)

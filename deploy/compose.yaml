@@ -13,6 +13,7 @@ services:
       GCS_FILE_URL: http://file-service:8086
       GCS_SHARE_URL: http://share-service:8087
       GCS_NOTIFICATION_URL: http://notification-service:8088
+      GCS_AI_URL: http://ai-api:8089
     ports: ["127.0.0.1:8081:8080"]
     depends_on:
       auth-service: {condition: service_healthy}
@@ -20,6 +21,7 @@ services:
       file-service: {condition: service_healthy}
       share-service: {condition: service_healthy}
       notification-service: {condition: service_healthy}
+      ai-api: {condition: service_healthy}
     healthcheck:
       test: [CMD, wget, -q, --spider, http://127.0.0.1:8080/healthz]
       interval: 5s
@@ -148,6 +150,76 @@ services:
       interval: 5s
       timeout: 3s
       retries: 30
+  ai-api:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      args: {TARGET: ./services/ai-service/cmd/api}
+    volumes: ["./services.example.yaml:/app/conf/go-cloud-storage.dev.yaml:ro"]
+    environment:
+      GCS_SERVER_PORT: 8089
+      GCS_SERVICE_TOKEN: ${GCS_SERVICE_TOKEN:?set service token}
+      GCS_AUTH_URL: http://auth-service:8084
+      GCS_FILE_URL: http://file-service:8086
+      GCS_DB_NAME: cloudbox_ai
+      GCS_DB_USER: cloudbox_ai
+      GCS_DB_PASSWORD: ${GCS_AI_DB_PASSWORD:?set AI database password}
+      GCS_AUTO_MIGRATE: 'true'
+      GCS_QDRANT_URL: http://qdrant:6333
+      GCS_QDRANT_COLLECTION: ${GCS_QDRANT_COLLECTION:-cloudbox_chunks_qwen37_1024}
+      GCS_AI_EMBEDDING_PROVIDER: ${GCS_AI_EMBEDDING_PROVIDER:-openai-compatible}
+      GCS_AI_BASE_URL: ${GCS_AI_BASE_URL:-https://dashscope.aliyuncs.com/compatible-mode/v1}
+      GCS_AI_API_KEY: ${GCS_AI_API_KEY:-}
+      GCS_AI_EMBEDDING_MODEL: ${GCS_AI_EMBEDDING_MODEL:-qwen3.7-text-embedding}
+      GCS_AI_EMBEDDING_DIMENSIONS: ${GCS_AI_EMBEDDING_DIMENSIONS:-1024}
+      GCS_AI_EMBEDDING_BATCH_SIZE: ${GCS_AI_EMBEDDING_BATCH_SIZE:-20}
+      GCS_AI_ALLOW_DETERMINISTIC: ${GCS_AI_ALLOW_DETERMINISTIC:-false}
+    depends_on:
+      mysql: {condition: service_healthy}
+      auth-service: {condition: service_healthy}
+      file-service: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, wget, -q, --spider, http://127.0.0.1:8089/healthz]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+  ai-worker:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      args: {TARGET: ./services/ai-service/cmd/worker}
+    restart: on-failure
+    volumes: ["./services.example.yaml:/app/conf/go-cloud-storage.dev.yaml:ro"]
+    environment:
+      GCS_SERVER_PORT: 8090
+      GCS_SERVICE_TOKEN: ${GCS_SERVICE_TOKEN:?set service token}
+      GCS_FILE_URL: http://file-service:8086
+      GCS_STORAGE_TOKEN: ${GCS_STORAGE_TOKEN:?set storage token}
+      GCS_DB_NAME: cloudbox_ai
+      GCS_DB_USER: cloudbox_ai
+      GCS_DB_PASSWORD: ${GCS_AI_DB_PASSWORD:?set AI database password}
+      GCS_AUTO_MIGRATE: 'true'
+      GCS_RABBITMQ_URL: amqp://cloudbox:${RABBITMQ_PASSWORD:?set URL-safe RabbitMQ password}@rabbitmq:5672/
+      GCS_QDRANT_URL: http://qdrant:6333
+      GCS_QDRANT_COLLECTION: ${GCS_QDRANT_COLLECTION:-cloudbox_chunks_qwen37_1024}
+      GCS_AI_EMBEDDING_PROVIDER: ${GCS_AI_EMBEDDING_PROVIDER:-openai-compatible}
+      GCS_AI_BASE_URL: ${GCS_AI_BASE_URL:-https://dashscope.aliyuncs.com/compatible-mode/v1}
+      GCS_AI_API_KEY: ${GCS_AI_API_KEY:-}
+      GCS_AI_EMBEDDING_MODEL: ${GCS_AI_EMBEDDING_MODEL:-qwen3.7-text-embedding}
+      GCS_AI_EMBEDDING_DIMENSIONS: ${GCS_AI_EMBEDDING_DIMENSIONS:-1024}
+      GCS_AI_EMBEDDING_BATCH_SIZE: ${GCS_AI_EMBEDDING_BATCH_SIZE:-20}
+      GCS_AI_ALLOW_DETERMINISTIC: ${GCS_AI_ALLOW_DETERMINISTIC:-false}
+    depends_on:
+      mysql: {condition: service_healthy}
+      file-service: {condition: service_healthy}
+      storage-service: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
+      qdrant: {condition: service_started}
+    healthcheck:
+      test: [CMD, wget, -q, --spider, http://127.0.0.1:8090/healthz]
+      interval: 5s
+      timeout: 3s
+      retries: 30
   storage-service:
     build:
       context: ..
@@ -180,8 +252,10 @@ services:
       GCS_FILE_DB_PASSWORD: ${GCS_FILE_DB_PASSWORD:?set file db password}
       GCS_SHARE_DB_PASSWORD: ${GCS_SHARE_DB_PASSWORD:?set share db password}
       GCS_NOTIFICATION_DB_PASSWORD: ${GCS_NOTIFICATION_DB_PASSWORD:?set notification db password}
+      GCS_AI_DB_PASSWORD: ${GCS_AI_DB_PASSWORD:?set AI db password}
     volumes:
       - services-mysql-data:/var/lib/mysql
+    ports: ["127.0.0.1:3307:3306"]
     healthcheck:
       test: [CMD-SHELL, 'mysqladmin ping -h 127.0.0.1 --silent']
       interval: 5s
@@ -193,6 +267,7 @@ services:
       RABBITMQ_DEFAULT_USER: cloudbox
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?set RabbitMQ password}
     volumes: ["rabbitmq-data:/var/lib/rabbitmq"]
+    ports: ["127.0.0.1:5673:5672"]
     healthcheck:
       test: [CMD, rabbitmq-diagnostics, -q, ping]
       interval: 10s
@@ -215,6 +290,7 @@ services:
     environment:
       MINIO_ROOT_USER: ${GCS_MINIO_ACCESS_KEY:?set GCS_MINIO_ACCESS_KEY}
       MINIO_ROOT_PASSWORD: ${GCS_MINIO_SECRET_KEY:?set GCS_MINIO_SECRET_KEY}
+      MINIO_API_CORS_ALLOW_ORIGIN: ${GCS_MINIO_CORS_ORIGINS:-http://localhost:8080,http://127.0.0.1:8080}
     ports: ["127.0.0.1:9000:9000", "127.0.0.1:9001:9001"]
     volumes: ["minio-data:/data"]
     healthcheck:
@@ -222,11 +298,16 @@ services:
       interval: 5s
       timeout: 3s
       retries: 30
+  qdrant:
+    image: qdrant/qdrant:v1.12.5
+    ports: ["127.0.0.1:6333:6333"]
+    volumes: ["qdrant-data:/qdrant/storage"]
 volumes:
   services-mysql-data:
   redis-data:
   minio-data:
   rabbitmq-data:
+  qdrant-data:
 networks:
   default:
     ipam:
