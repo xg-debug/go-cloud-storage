@@ -101,14 +101,15 @@ def main():
             build_arch = subprocess.check_output(['docker','image','inspect','--format','{{.Architecture}}',args.local_runtime_image],text=True).strip()
             if build_arch not in ('arm64','amd64'): raise ValueError('unsupported local runtime architecture')
         env['MYSQL_ROOT_PASSWORD'] = password
-        for role in ['user', 'file', 'share', 'notification']:
+        db_roles = ['user', 'file', 'share', 'notification', 'ai']
+        for role in db_roles:
             env['GCS_'+role.upper()+'_DB_PASSWORD'] = password
         images = {k: os.environ.get('GCS_TEST_'+k.upper()+'_IMAGE', v) for k, v in {
             'mysql': 'mysql:8.0', 'redis': 'redis:7-alpine', 'rabbitmq': 'rabbitmq:3.13-management-alpine',
             'minio': ''}.items()}
         services = {k: {'image': image, 'ports': [f'127.0.0.1:{ports[k]}:{p}']} for (k, p), image in zip(
             [('mysql',3306), ('redis',6379), ('rabbitmq',5672), ('minio',9000)], images.values())}
-        services['mysql'].update(environment={k: '${'+k+'}' for k in ['MYSQL_ROOT_PASSWORD']+[f'GCS_{r.upper()}_DB_PASSWORD' for r in ['user','file','share','notification']]},
+        services['mysql'].update(environment={k: '${'+k+'}' for k in ['MYSQL_ROOT_PASSWORD']+[f'GCS_{r.upper()}_DB_PASSWORD' for r in db_roles]},
                                  build={'context':str(ROOT), 'dockerfile':'deploy/mysql.Dockerfile', 'args':{'MYSQL_IMAGE':images['mysql']}})
         services['mysql'].pop('image')
         services['rabbitmq']['environment'] = {'RABBITMQ_DEFAULT_USER':'cloudbox', 'RABBITMQ_DEFAULT_PASS':password}
