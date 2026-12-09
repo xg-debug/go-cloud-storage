@@ -119,12 +119,45 @@ func TestIndexProcessorCompletesTextDocument(t *testing.T) {
 }
 
 func TestIndexProcessorRejectsUnavailableParserWithoutRetrying(t *testing.T) {
-	document := &domain.Document{ID: "job", UserID: 5, FileID: "file", FileVersion: 1, ObjectKey: "object", MIMEType: "application/pdf", Status: domain.IndexPending}
+	document := &domain.Document{ID: "job", UserID: 5, FileID: "file", FileVersion: 1, ObjectKey: "object", MIMEType: "image/png", Status: domain.IndexPending}
 	repository := &indexRepoFake{document: document}
-	processor := &IndexProcessor{Documents: repository, Files: fileReaderFake{file: &contracts.FileMetadata{Id: "file", UserId: 5, Name: "note.pdf", OssObjectKey: "object"}}, Storage: objectReaderFake{"pdf"}, TextParser: parserFake{}, Embedder: embedderFake{}, Vectors: &vectorFake{}, Lease: time.Minute, MaxAttempts: 3, ParserVersion: "plain-v1", EmbeddingModel: "test"}
+	processor := &IndexProcessor{Documents: repository, Files: fileReaderFake{file: &contracts.FileMetadata{Id: "file", UserId: 5, Name: "photo.png", OssObjectKey: "object"}}, Storage: objectReaderFake{"png"}, TextParser: parserFake{}, Embedder: embedderFake{}, Vectors: &vectorFake{}, Lease: time.Minute, MaxAttempts: 3, ParserVersion: "multi-v1", EmbeddingModel: "test"}
 	worked, err := processor.ProcessOne(context.Background())
 	if !worked || err == nil || repository.failed != "parser_unavailable" {
 		t.Fatalf("expected permanent parser failure, worked=%v err=%v code=%q", worked, err, repository.failed)
+	}
+}
+
+type errorParserFake struct{ err error }
+
+func (p errorParserFake) Parse(context.Context, string, string, io.Reader) (*ports.ParsedDocument, error) {
+	return nil, p.err
+}
+
+func TestIndexProcessorCompletesPDFAndClassifiesPermanentParseFailures(t *testing.T) {
+	doc := &domain.Document{ID: "job-pdf", UserID: 5, FileID: "pdf-file", FileVersion: 1, ObjectKey: "object", MIMEType: MIMEPDF, Status: domain.IndexPending}
+	repo := &indexRepoFake{document: doc}
+	vectors := &vectorFake{}
+	processor := &IndexProcessor{Documents: repo, Files: fileReaderFake{file: &contracts.FileMetadata{Id: "pdf-file", UserId: 5, Name: "report.pdf", OssObjectKey: "object"}}, Storage: objectReaderFake{"%PDF"}, TextParser: parserFake{}, Embedder: embedderFake{}, Vectors: vectors, Lease: time.Minute, MaxAttempts: 3, ParserVersion: "multi-v1", EmbeddingModel: "test"}
+	worked, err := processor.ProcessOne(context.Background())
+	if err != nil || !worked || repo.completed != 2 {
+		t.Fatalf("expected pdf indexing to succeed: worked=%v err=%v completed=%d", worked, err, repo.completed)
+	}
+
+	for _, tc := range []struct {
+		err  error
+		code string
+	}{
+		{ports.ErrEmptyDocument, "empty_document"},
+		{ports.ErrDocumentTooLarge, "document_too_large"},
+		{ports.ErrInvalidDocument, "invalid_document"},
+	} {
+		failedDoc := &domain.Document{ID: "job-" + tc.code, UserID: 5, FileID: "file", FileVersion: 1, ObjectKey: "object", MIMEType: MIMEPDF, Status: domain.IndexPending}
+		failRepo := &indexRepoFake{document: failedDoc}
+		failProc := &IndexProcessor{Documents: failRepo, Files: fileReaderFake{file: &contracts.FileMetadata{Id: "file", UserId: 5, Name: "bad.pdf", OssObjectKey: "object"}}, Storage: objectReaderFake{"%PDF"}, TextParser: errorParserFake{err: tc.err}, Embedder: embedderFake{}, Vectors: &vectorFake{}, Lease: time.Minute, MaxAttempts: 3, ParserVersion: "multi-v1", EmbeddingModel: "test"}
+		if _, err := failProc.ProcessOne(context.Background()); err == nil || failRepo.failed != tc.code {
+			t.Fatalf("expected code %s, got %q (err=%v)", tc.code, failRepo.failed, err)
+		}
 	}
 }
 

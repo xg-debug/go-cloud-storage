@@ -22,6 +22,8 @@ type FileRepository interface {
 
 	GetRecentFiles(userId int, since time.Time) ([]domain.File, error)
 	GetAllUserFiles(userId int) ([]domain.File, error)
+	ListUserFilesByExtensions(ctx context.Context, userId int, extensions []string, offset, limit int) ([]domain.File, error)
+	ListSubtreeFileIDs(ctx context.Context, userId int, folderId string, extensions []string, limit int) ([]string, error)
 
 	CreateFile(file *domain.File) error
 	GetFileById(id string) (*domain.File, error)
@@ -423,6 +425,65 @@ func (r *fileRepo) GetAllUserFiles(userId int) ([]domain.File, error) {
 	var files []domain.File
 	err := r.db.Where("user_id = ? AND is_deleted = ?", userId, false).Find(&files).Error
 	return files, err
+}
+
+func (r *fileRepo) ListUserFilesByExtensions(ctx context.Context, userId int, extensions []string, offset, limit int) ([]domain.File, error) {
+	if userId <= 0 || len(extensions) == 0 {
+		return nil, nil
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	if limit <= 0 {
+		limit = 100
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	var files []domain.File
+	err := r.db.WithContext(ctx).
+		Where("user_id = ? AND is_dir = ? AND is_deleted = ? AND file_extension IN ?", userId, false, false, extensions).
+		Order("updated_at DESC, id ASC").
+		Offset(offset).
+		Limit(limit).
+		Find(&files).Error
+	return files, err
+}
+
+func (r *fileRepo) ListSubtreeFileIDs(ctx context.Context, userId int, folderId string, extensions []string, limit int) ([]string, error) {
+	folderId = strings.TrimSpace(folderId)
+	if userId <= 0 || folderId == "" {
+		return nil, nil
+	}
+	if limit <= 0 {
+		limit = 2000
+	}
+	if limit > 5000 {
+		limit = 5000
+	}
+	query := `
+		WITH RECURSIVE subtree AS (
+			SELECT id FROM file WHERE id = ? AND user_id = ? AND is_dir = 1 AND is_deleted = 0
+			UNION ALL
+			SELECT f.id FROM file f
+			INNER JOIN subtree s ON f.parent_id = s.id
+			WHERE f.user_id = ? AND f.is_deleted = 0
+		)
+		SELECT f.id FROM file f
+		INNER JOIN subtree s ON f.id = s.id
+		WHERE f.user_id = ? AND f.is_dir = 0 AND f.is_deleted = 0
+	`
+	args := []any{folderId, userId, userId, userId}
+	if len(extensions) > 0 {
+		query += " AND f.file_extension IN ?"
+		args = append(args, extensions)
+	}
+	query += " ORDER BY f.updated_at DESC, f.id ASC LIMIT ?"
+	args = append(args, limit)
+
+	var ids []string
+	err := r.db.WithContext(ctx).Raw(query, args...).Scan(&ids).Error
+	return ids, err
 }
 
 // GetFileByMD5 根据文件哈希查找当前用户已有文件（用于同用户秒传）

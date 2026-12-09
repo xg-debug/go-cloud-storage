@@ -9,19 +9,37 @@
 
     <!-- Center: search -->
     <div class="tb-search">
-      <el-icon :size="15" class="tb-search-icon"><Search /></el-icon>
-      <input
-        v-model="query"
-        class="tb-search-input"
-        placeholder="搜索云盘内文件"
-        @keyup.enter="doSearch"
-        @focus="showHistory = true"
-        @blur="hideHistoryDelay"
-      />
-      <button v-if="query" class="tb-search-clear" @click="query = ''">
-        <el-icon :size="14"><Close /></el-icon>
-      </button>
-      <kbd class="tb-search-kbd">⌘K</kbd>
+      <div class="tb-search-box">
+        <el-icon :size="15" class="tb-search-icon"><Search /></el-icon>
+        <input
+          v-model="query"
+          class="tb-search-input"
+          :placeholder="searchMode === 'ai' ? '按意思搜文件内容（TXT / MD / PDF / DOCX）' : '搜索云盘内文件'"
+          @keyup.enter="doSearch"
+          @focus="showHistory = true"
+          @blur="hideHistoryDelay"
+        />
+        <button v-if="query" class="tb-search-clear" title="清空" @click="query = ''">
+          <el-icon :size="14"><Close /></el-icon>
+        </button>
+        <div class="tb-search-modes" role="group" aria-label="搜索模式">
+          <button
+            type="button"
+            class="tb-mode-btn"
+            :class="{ active: searchMode === 'file' }"
+            @mousedown.prevent
+            @click="switchHeaderSearchMode('file')"
+          >文件名</button>
+          <button
+            type="button"
+            class="tb-mode-btn"
+            :class="{ active: searchMode === 'ai' }"
+            @mousedown.prevent
+            @click="switchHeaderSearchMode('ai')"
+          >AI 内容</button>
+        </div>
+        <kbd class="tb-search-kbd">⌘K</kbd>
+      </div>
       <!-- Search history dropdown -->
       <div v-if="showHistory && searchHistory.length > 0" class="tb-search-dropdown">
         <div class="tb-sd-head">
@@ -125,8 +143,8 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted } from 'vue'
-import { useRouter } from 'vue-router'
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { useStore } from 'vuex'
 import { ElMessage } from 'element-plus'
 import {
@@ -146,12 +164,14 @@ const activeUploadCount = computed(() => {
   ).length
 })
 
+const route = useRoute()
 const router = useRouter()
 const store = useStore()
 const user = computed(() => store.state.userInfo)
 const currentDirId = computed(() => store.state.file.currentParentId || store.state.userInfo?.rootFolderId || '')
 
 const query = ref('')
+const searchMode = ref(route.query.mode === 'ai' ? 'ai' : 'file')
 const userDropdownRef = ref(null)
 const uploadDialogVisible = ref(false)
 const notifications = ref([])
@@ -174,10 +194,22 @@ if (isDark.value) {
 }
 
 function doSearch() {
-  if (query.value.trim()) {
-    router.push({ name: 'MyDrive', query: { search: query.value.trim() } })
+  const kw = query.value.trim()
+  if (kw) {
+    const nextQuery = { search: kw }
+    if (searchMode.value === 'ai') nextQuery.mode = 'ai'
+    router.push({ name: 'MyDrive', query: nextQuery })
   }
 }
+
+function switchHeaderSearchMode(mode) {
+  searchMode.value = mode
+  if (query.value.trim()) doSearch()
+}
+
+watch(() => route.query.mode, mode => {
+  searchMode.value = mode === 'ai' ? 'ai' : 'file'
+})
 
 async function loadSearchHistory() {
   try {
@@ -289,54 +321,80 @@ onUnmounted(() => { stopSSE(); clearTimeout(hideTimer) })
 /* ── Search ── */
 .tb-search {
   flex: 1;
-  max-width: 520px;
+  max-width: 580px;
   position: relative;
   margin: 0 auto;
 }
-.tb-search-icon {
-  position: absolute;
-  left: 14px;
-  top: 50%;
-  transform: translateY(-50%);
-  color: var(--cb-text-muted);
-  pointer-events: none;
-}
-.tb-search-input {
-  width: 100%;
+.tb-search-box {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   height: 40px;
-  padding: 0 80px 0 40px;
+  padding: 0 10px 0 12px;
   border: 1px solid var(--cb-border);
   border-radius: 10px;
   background: var(--cb-bg-alt);
-  font-size: 14px;
-  color: var(--cb-text);
-  outline: none;
   transition: all var(--cb-transition-fast);
 }
-.tb-search-input::placeholder { color: var(--cb-text-placeholder); font-weight: 500; }
-.tb-search-input:focus {
+.tb-search-box:focus-within {
   border-color: var(--cb-border-focus);
   background: var(--cb-surface);
 }
+.tb-search-icon {
+  color: var(--cb-text-muted);
+  pointer-events: none;
+  flex-shrink: 0;
+}
+.tb-search-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-size: 14px;
+  color: var(--cb-text);
+  outline: none;
+}
+.tb-search-input::placeholder { color: var(--cb-text-placeholder); font-weight: 500; }
 .tb-search-clear {
-  position: absolute;
-  right: 44px;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 22px; height: 22px;
+  width: 20px; height: 20px;
   border: 0; border-radius: 50%;
   background: var(--cb-border);
   color: var(--cb-text-muted);
   cursor: pointer;
   display: flex; align-items: center; justify-content: center;
+  flex-shrink: 0;
   transition: all var(--cb-transition-fast);
 }
 .tb-search-clear:hover { background: var(--cb-border-strong); color: var(--cb-text); }
+.tb-search-modes {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--cb-bg);
+  border: 1px solid var(--cb-border-light);
+  flex-shrink: 0;
+}
+.tb-mode-btn {
+  border: 0;
+  border-radius: 5px;
+  padding: 3px 8px;
+  background: transparent;
+  color: var(--cb-text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all var(--cb-transition-fast);
+}
+.tb-mode-btn:hover { color: var(--cb-text); }
+.tb-mode-btn.active {
+  background: var(--cb-primary-light);
+  color: var(--cb-primary);
+}
 .tb-search-kbd {
-  position: absolute;
-  right: 10px;
-  top: 50%;
-  transform: translateY(-50%);
   padding: 2px 6px;
   border-radius: 4px;
   background: var(--cb-bg);
@@ -346,6 +404,7 @@ onUnmounted(() => { stopSSE(); clearTimeout(hideTimer) })
   color: var(--cb-text-muted);
   font-family: inherit;
   pointer-events: none;
+  flex-shrink: 0;
 }
 
 /* ── Buttons ── */

@@ -61,9 +61,13 @@ type Credentials struct {
 }
 
 type FileRequest struct {
-	UserID int      `json:"userId"`
-	ID     string   `json:"id"`
-	IDs    []string `json:"ids"`
+	UserID     int      `json:"userId"`
+	ID         string   `json:"id"`
+	FolderID   string   `json:"folderId,omitempty"`
+	IDs        []string `json:"ids"`
+	Extensions []string `json:"extensions,omitempty"`
+	Limit      int      `json:"limit,omitempty"`
+	Offset     int      `json:"offset,omitempty"`
 }
 
 var ErrSessionInvalid = errors.New("登录已失效，请重新登录")

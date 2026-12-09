@@ -4,32 +4,98 @@ const path = require('node:path')
 const test = require('node:test')
 
 const apiSource = fs.readFileSync(path.join(__dirname, '../src/api/ai.js'), 'utf8')
+const headerSource = fs.readFileSync(path.join(__dirname, '../src/components/layout/Header.vue'), 'utf8')
 const driveSource = fs.readFileSync(path.join(__dirname, '../src/views/MyDrive.vue'), 'utf8')
 
-test('AI search client uses the authenticated gateway and supported MIME filters', () => {
+test('AI search client uses the authenticated gateway and supported MIME filters including PDF and DOCX', () => {
   assert.match(apiSource, /url:\s*['"]\/ai\/search['"]/)
   assert.match(apiSource, /method:\s*['"]post['"]/)
   assert.match(apiSource, /text\/plain/)
   assert.match(apiSource, /text\/markdown/)
+  assert.match(apiSource, /application\/pdf/)
+  assert.match(apiSource, /application\/vnd\.openxmlformats-officedocument\.wordprocessingml\.document/)
+  assert.match(apiSource, /url:\s*['"]\/ai\/reindex-missing['"]/)
   assert.match(apiSource, /silentError:\s*true/)
 })
 
-test('drive exposes explicit AI and file-name search modes with safe fallback copy', () => {
+test('header search exposes file-name and AI content mode toggle', () => {
+  assert.match(headerSource, /switchHeaderSearchMode/)
+  assert.match(headerSource, /AI 内容/)
+  assert.match(headerSource, /nextQuery\.mode = 'ai'/)
+})
+
+test('drive exposes explicit AI and file-name search modes, aggregation, backfill and safe fallback', () => {
   assert.match(driveSource, /使用 AI 搜内容/)
   assert.match(driveSource, /切换文件名搜索/)
   assert.match(driveSource, /AI 服务尚未配置完成或正在启动/)
   assert.match(driveSource, /结果仅来自你的文件/)
   assert.match(driveSource, /performAISearch/)
+  assert.match(driveSource, /toggleResultExpanded/)
+  assert.match(driveSource, /展开其余 \$\{result\.matches\.length - 1\} 处相关片段/)
+  assert.match(driveSource, /buildHighlightedSnippet/)
+  assert.match(driveSource, /toggleCardSummary/)
+  assert.match(driveSource, /openFileAISummary/)
+  assert.match(driveSource, /handleBackfillMissing/)
+  assert.match(driveSource, /loadFallbackAISearch/)
+  assert.match(driveSource, /文件名未找到，但 AI 在以下文件内容中找到了相关片段/)
 })
 
-test('AI result preview uses the existing file preview flow', () => {
+test('AI result preview supports PDF page jump, controlled TXT/PDF/MD highlights and hit navigation', () => {
   assert.match(driveSource, /handlePreview\(\{ id: result\.fileId, name: result\.fileName/)
+  assert.match(driveSource, /#page=\$\{page\}/)
+  assert.match(driveSource, /highlightMarkdownMatch/)
+  assert.match(driveSource, /ai-preview-highlight/)
+  assert.match(driveSource, /PdfPreviewViewer/)
+  assert.match(driveSource, /buildHighlightedPlainText/)
+  assert.match(driveSource, /navigatePreviewHit\(-1\)/)
+  assert.match(driveSource, /navigatePreviewHit\(1\)/)
+  assert.match(driveSource, /上一处/)
+  assert.match(driveSource, /下一处/)
+
+  const pdfViewerSource = fs.readFileSync(path.join(__dirname, '../src/components/PdfPreviewViewer.vue'), 'utf8')
+  assert.match(pdfViewerSource, /pdfjs-dist\/legacy\/build\/pdf/)
+  assert.match(pdfViewerSource, /withCredentials:\s*true/)
+  assert.match(pdfViewerSource, /fallbackMode/)
+  assert.match(pdfViewerSource, /原生预览/)
 })
 
-test('supported text files expose index status, polling and manual reindex', () => {
+test('AI search supports format and folder scope filter capsules', () => {
+  assert.match(apiSource, /data\.extensions\s*=\s*extensions/)
+  assert.match(apiSource, /data\.folderId\s*=\s*trimmedFolderId/)
+  assert.match(driveSource, /AI_TYPE_FILTER_OPTIONS/)
+  assert.match(driveSource, /selectAITypeFilter/)
+  assert.match(driveSource, /selectAIFolderScope/)
+  assert.match(driveSource, /全部目录/)
+  assert.match(driveSource, /当前文件夹/)
+  assert.match(driveSource, /重置筛选条件/)
+})
+
+test('supported text, PDF and DOCX files expose index status, polling and manual reindex', () => {
   assert.match(apiSource, /\/ai\/files\/\$\{encodeURIComponent\(fileId\)\}\/status/)
   assert.match(apiSource, /\/ai\/files\/\$\{encodeURIComponent\(fileId\)\}\/reindex/)
+  assert.match(apiSource, /\/ai\/files\/\$\{encodeURIComponent\(fileId\)\}\/summary/)
+  assert.match(apiSource, /getAIFileSummary/)
+  assert.match(apiSource, /generateAIFileSummary/)
+  assert.match(driveSource, /AI_SUPPORTED_EXTENSIONS/)
   assert.match(driveSource, /selectedFileAIEligible/)
   assert.match(driveSource, /AI 索引任务已提交/)
   assert.match(driveSource, /scheduleAIIndexPoll/)
+  assert.match(driveSource, /生成 AI 摘要/)
+  assert.match(driveSource, /AI 要点摘要/)
+  assert.match(driveSource, /togglePreviewSummary/)
+})
+
+test('AI summary renders recommended tags and manual rename suggestion without silent auto-rename', () => {
+  assert.match(driveSource, /推荐标签/)
+  assert.match(driveSource, /建议文件名/)
+  assert.match(driveSource, /采纳重命名/)
+  assert.match(driveSource, /已采纳/)
+  assert.match(driveSource, /adoptSuggestedRename/)
+  assert.match(driveSource, /await renameFile\(fileId,\s*targetName\)/)
+
+  const loadSummaryFn = driveSource.match(/async function loadAISummary\([\s\S]*?\n\}/)?.[0] || ''
+  const genSummaryFn = driveSource.match(/async function generateAISummary\([\s\S]*?\n\}/)?.[0] || ''
+  assert.ok(loadSummaryFn && genSummaryFn)
+  assert.doesNotMatch(loadSummaryFn, /renameFile|adoptSuggestedRename/)
+  assert.doesNotMatch(genSummaryFn, /renameFile|adoptSuggestedRename/)
 })

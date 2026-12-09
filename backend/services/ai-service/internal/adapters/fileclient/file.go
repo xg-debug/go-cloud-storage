@@ -22,3 +22,23 @@ func (c *Client) Get(ctx context.Context, userID int, fileID string) (*contracts
 	}
 	return &out, nil
 }
+
+func (c *Client) ListByExtensions(ctx context.Context, userID int, extensions []string, offset, limit int) ([]contracts.FileMetadata, error) {
+	var out []contracts.FileMetadata
+	if err := c.RPC.Call(ctx, "files/list-indexable", contracts.FileRequest{
+		UserID: userID, Extensions: extensions, Offset: offset, Limit: limit,
+	}, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *Client) ListSubtreeFileIDs(ctx context.Context, userID int, folderID string, extensions []string, limit int) ([]string, error) {
+	var out []string
+	if err := c.RPC.Call(ctx, "files/subtree-ids", contracts.FileRequest{
+		UserID: userID, FolderID: folderID, Extensions: extensions, Limit: limit,
+	}, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}

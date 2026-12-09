@@ -173,6 +173,7 @@ services:
       GCS_AI_EMBEDDING_MODEL: ${GCS_AI_EMBEDDING_MODEL:-qwen3.7-text-embedding}
       GCS_AI_EMBEDDING_DIMENSIONS: ${GCS_AI_EMBEDDING_DIMENSIONS:-1024}
       GCS_AI_EMBEDDING_BATCH_SIZE: ${GCS_AI_EMBEDDING_BATCH_SIZE:-20}
+      GCS_AI_CHAT_MODEL: ${GCS_AI_CHAT_MODEL:-qwen-plus}
       GCS_AI_ALLOW_DETERMINISTIC: ${GCS_AI_ALLOW_DETERMINISTIC:-false}
     depends_on:
       mysql: {condition: service_healthy}
@@ -210,6 +211,7 @@ services:
       GCS_AI_EMBEDDING_MODEL: ${GCS_AI_EMBEDDING_MODEL:-qwen3.7-text-embedding}
       GCS_AI_EMBEDDING_DIMENSIONS: ${GCS_AI_EMBEDDING_DIMENSIONS:-1024}
       GCS_AI_EMBEDDING_BATCH_SIZE: ${GCS_AI_EMBEDDING_BATCH_SIZE:-20}
+      GCS_AI_CHAT_MODEL: ${GCS_AI_CHAT_MODEL:-qwen-plus}
       GCS_AI_ALLOW_DETERMINISTIC: ${GCS_AI_ALLOW_DETERMINISTIC:-false}
     depends_on:
       ai-api: {condition: service_healthy}

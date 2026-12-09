@@ -40,3 +40,32 @@ func TestProductionEmbeddingRequiresAPIKey(t *testing.T) {
 		t.Fatal("production provider accepted an empty API key")
 	}
 }
+
+func TestChatProviderModesAndValidation(t *testing.T) {
+	t.Setenv("GCS_AI_CHAT_PROVIDER", "disabled")
+	gen, model, err := chatProvider("prod")
+	if err != nil || gen != nil || model != "" {
+		t.Fatalf("disabled mode: gen=%v model=%q err=%v", gen, model, err)
+	}
+
+	t.Setenv("GCS_AI_CHAT_PROVIDER", "")
+	t.Setenv("GCS_AI_EMBEDDING_PROVIDER", "")
+	gen, model, err = chatProvider("dev")
+	if err != nil || gen == nil || model != "extractive-dev-v1" {
+		t.Fatalf("dev default mode: gen=%v model=%q err=%v", gen, model, err)
+	}
+
+	t.Setenv("GCS_AI_CHAT_PROVIDER", "openai-compatible")
+	t.Setenv("GCS_AI_CHAT_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1")
+	t.Setenv("GCS_AI_CHAT_MODEL", "")
+	t.Setenv("GCS_AI_CHAT_API_KEY", "")
+	t.Setenv("GCS_AI_API_KEY", "")
+	if _, _, err := chatProvider("prod"); err == nil {
+		t.Fatal("production chat provider accepted empty API key")
+	}
+	t.Setenv("GCS_AI_API_KEY", "sk-test")
+	gen, model, err = chatProvider("prod")
+	if err != nil || gen == nil || model != "qwen-plus" {
+		t.Fatalf("prod openai mode: gen=%v model=%q err=%v", gen, model, err)
+	}
+}

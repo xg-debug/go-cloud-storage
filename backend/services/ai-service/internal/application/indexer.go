@@ -69,7 +69,7 @@ func (p *IndexProcessor) ProcessOne(ctx context.Context) (bool, error) {
 		}
 		return true, p.Documents.MarkDeleted(ctx, document)
 	}
-	if document.MIMEType != "text/plain" && document.MIMEType != "text/markdown" {
+	if !IsSupportedMIME(document.MIMEType) {
 		return true, p.fail(ctx, document, "parser_unavailable", true, errors.New("parser is not available for "+document.MIMEType))
 	}
 	reader, err := p.Storage.DownloadFile(ctx, document.ObjectKey)
@@ -79,7 +79,8 @@ func (p *IndexProcessor) ProcessOne(ctx context.Context) (bool, error) {
 	parsed, parseErr := p.TextParser.Parse(ctx, file.Name, document.MIMEType, reader)
 	closeErr := reader.Close()
 	if parseErr != nil {
-		return true, p.fail(ctx, document, "parse_failed", false, parseErr)
+		code, permanent := classifyParseError(parseErr)
+		return true, p.fail(ctx, document, code, permanent, parseErr)
 	}
 	if closeErr != nil {
 		return true, p.fail(ctx, document, "object_close_failed", false, closeErr)
@@ -135,6 +136,21 @@ func (p *IndexProcessor) validate() error {
 		return errors.New("invalid AI index processor settings")
 	}
 	return nil
+}
+
+func classifyParseError(err error) (string, bool) {
+	switch {
+	case errors.Is(err, ports.ErrParserUnavailable):
+		return "parser_unavailable", true
+	case errors.Is(err, ports.ErrEmptyDocument):
+		return "empty_document", true
+	case errors.Is(err, ports.ErrDocumentTooLarge):
+		return "document_too_large", true
+	case errors.Is(err, ports.ErrInvalidDocument):
+		return "invalid_document", true
+	default:
+		return "parse_failed", false
+	}
 }
 
 func sameFileVersion(userID int, fileID string, fileVersion int64, objectKey string, file *contracts.FileMetadata) bool {

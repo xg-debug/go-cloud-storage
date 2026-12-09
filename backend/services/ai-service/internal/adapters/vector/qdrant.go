@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 
@@ -122,16 +123,7 @@ func (s *Qdrant) Search(ctx context.Context, vector []float32, filter ports.Sear
 	if limit < 1 || limit > 100 {
 		return nil, errors.New("search limit must be between 1 and 100")
 	}
-	must := []map[string]any{match(payloadUserID, filter.UserID)}
-	if filter.FileID != "" {
-		must = append(must, match(payloadFileID, filter.FileID))
-	}
-	if filter.FileVersion > 0 {
-		must = append(must, match(payloadFileVersion, filter.FileVersion))
-	}
-	if len(filter.MIMETypes) > 0 {
-		must = append(must, map[string]any{"key": payloadMIMEType, "match": map[string]any{"any": filter.MIMETypes}})
-	}
+	must := buildFilterMust(filter)
 	body := map[string]any{"query": vector, "filter": map[string]any{"must": must}, "limit": limit, "with_payload": true, "with_vector": false}
 	var response struct {
 		Result struct {
@@ -156,6 +148,69 @@ func (s *Qdrant) Search(ctx context.Context, vector []float32, filter ports.Sear
 	return result, nil
 }
 
+func (s *Qdrant) SearchGrouped(ctx context.Context, vector []float32, filter ports.SearchFilter, limit, groupSize int) ([]ports.SearchResult, error) {
+	if err := s.validate(); err != nil {
+		return nil, err
+	}
+	if len(vector) != s.Dimensions || filter.UserID <= 0 {
+		return nil, errors.New("invalid search vector or user filter")
+	}
+	if limit < 1 || limit > 100 || groupSize < 1 || groupSize > 10 {
+		return nil, errors.New("invalid grouped search limit or group size")
+	}
+	body := map[string]any{
+		"query":        vector,
+		"filter":       map[string]any{"must": buildFilterMust(filter)},
+		"group_by":     payloadFileID,
+		"limit":        limit,
+		"group_size":   groupSize,
+		"with_payload": true,
+		"with_vector":  false,
+	}
+	var response struct {
+		Result struct {
+			Groups []struct {
+				Hits []struct {
+					Score   float32        `json:"score"`
+					Payload map[string]any `json:"payload"`
+				} `json:"hits"`
+			} `json:"groups"`
+		} `json:"result"`
+	}
+	status, err := s.do(ctx, http.MethodPost, s.collectionPath()+"/points/query/groups", body, &response)
+	if err != nil || status/100 != 2 {
+		return nil, responseError("query grouped Qdrant points", status, err)
+	}
+	result := make([]ports.SearchResult, 0, len(response.Result.Groups)*groupSize)
+	for _, group := range response.Result.Groups {
+		for _, hit := range group.Hits {
+			chunk, err := chunkFromPayload(hit.Payload)
+			if err != nil {
+				return nil, err
+			}
+			result = append(result, ports.SearchResult{Chunk: chunk, Score: hit.Score})
+		}
+	}
+	return result, nil
+}
+
+func buildFilterMust(filter ports.SearchFilter) []map[string]any {
+	must := []map[string]any{match(payloadUserID, filter.UserID)}
+	if filter.FileID != "" {
+		must = append(must, match(payloadFileID, filter.FileID))
+	}
+	if len(filter.FileIDs) > 0 {
+		must = append(must, map[string]any{"key": payloadFileID, "match": map[string]any{"any": filter.FileIDs}})
+	}
+	if filter.FileVersion > 0 {
+		must = append(must, match(payloadFileVersion, filter.FileVersion))
+	}
+	if len(filter.MIMETypes) > 0 {
+		must = append(must, map[string]any{"key": payloadMIMEType, "match": map[string]any{"any": filter.MIMETypes}})
+	}
+	return must
+}
+
 func (s *Qdrant) DeleteFileVersion(ctx context.Context, userID int, fileID string, fileVersion int64) error {
 	if err := s.validate(); err != nil {
 		return err
@@ -169,6 +224,47 @@ func (s *Qdrant) DeleteFileVersion(ctx context.Context, userID int, fileID strin
 		return responseError("delete Qdrant points", status, err)
 	}
 	return nil
+}
+
+func (s *Qdrant) ListFileVersionChunks(ctx context.Context, userID int, fileID string, fileVersion int64, limit int) ([]domain.Chunk, error) {
+	if err := s.validate(); err != nil {
+		return nil, err
+	}
+	if userID <= 0 || fileID == "" || fileVersion < 1 {
+		return nil, errors.New("invalid file chunk selector")
+	}
+	if limit < 1 || limit > 128 {
+		return nil, errors.New("chunk scroll limit must be between 1 and 128")
+	}
+	body := map[string]any{
+		"filter":       map[string]any{"must": []map[string]any{match(payloadUserID, userID), match(payloadFileID, fileID), match(payloadFileVersion, fileVersion)}},
+		"limit":        limit,
+		"with_payload": true,
+		"with_vector":  false,
+	}
+	var response struct {
+		Result struct {
+			Points []struct {
+				Payload map[string]any `json:"payload"`
+			} `json:"points"`
+		} `json:"result"`
+	}
+	status, err := s.do(ctx, http.MethodPost, s.collectionPath()+"/points/scroll", body, &response)
+	if err != nil || status/100 != 2 {
+		return nil, responseError("scroll Qdrant points", status, err)
+	}
+	chunks := make([]domain.Chunk, 0, len(response.Result.Points))
+	for _, point := range response.Result.Points {
+		chunk, err := chunkFromPayload(point.Payload)
+		if err != nil {
+			return nil, err
+		}
+		chunks = append(chunks, chunk)
+	}
+	sort.Slice(chunks, func(i, j int) bool {
+		return chunks[i].Index < chunks[j].Index
+	})
+	return chunks, nil
 }
 
 func (s *Qdrant) do(ctx context.Context, method, path string, input, output any) (int, error) {
@@ -244,4 +340,8 @@ func responseError(operation string, status int, err error) error {
 	return fmt.Errorf("%s returned status %d", operation, status)
 }
 
-var _ ports.VectorStore = (*Qdrant)(nil)
+var (
+	_ ports.VectorStore        = (*Qdrant)(nil)
+	_ ports.GroupedVectorStore = (*Qdrant)(nil)
+	_ ports.ChunkReader        = (*Qdrant)(nil)
+)

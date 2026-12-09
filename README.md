@@ -48,14 +48,14 @@ Go Cloud Storage 是一个前后端分离的私有云存储项目，产品界面
 | --- | --- |
 | 文件工作区 | 文件夹导航、网格/列表视图、排序、多选、拖拽移动、复制、重命名和删除 |
 | 文件上传 | 浏览器使用短期预签名 URL 直传 MinIO；统一 multipart 流程支持并发分片、进度、暂停/继续、取消、秒传及合并后 SHA-256 复核 |
-| 在线预览 | 支持图片轮播、音视频、PDF、文本和 Markdown；Markdown 内容经 DOMPurify 清洗 |
+| 在线预览 | 支持图片轮播、音视频、PDF.js 本地离线增强预览（支持页内高亮叠加、跳页与原生 iframe 降级）、TXT 受控高亮预览和 Markdown（经 DOMPurify 清洗与行内命中定位），TXT/PDF/MD 统一支持上/下一处命中跳转 |
 | 搜索与整理 | 文件搜索、搜索历史、最近访问、类型分类、收藏夹和重复文件检测 |
 | 安全分享 | 分享链接、可选提取码、有效期、下载权限以及提取码暴力破解防护 |
 | 回收站 | 软删除、单个/批量恢复、永久删除以及 7 天过期清理 |
 | 下载 | 普通下载、Range 分段下载、预签名直链和批量 ZIP 下载 |
 | 实时体验 | SSE 通知、上传队列、存储配额展示、浅色/深色主题和常用快捷键 |
 | 账户安全 | HttpOnly Cookie 会话、Access/Refresh Token、CSRF 校验、接口限流和密码重置 |
-| AI 能力（开发中） | TXT/Markdown 异步向量索引、状态/重建、受鉴权的语义搜索 API，以及可切换的前端内容搜索结果页；问答尚未开放 |
+| AI 能力（语义搜索与智能整理） | TXT / Markdown / PDF / DOCX 异步流式解析与向量索引、状态轮询与历史存量一键补建、Qdrant 分组聚合与混合重排、`格式 + 当前文件夹` 实时子树范围筛选胶囊、文件名 0 命中语义兜底、预览页内定位高亮闭环，以及单次 LLM 调用按版本缓存的要点摘要、推荐标签与手动「采纳重命名」建议 |
 
 常用快捷键：`Ctrl/Cmd + U` 上传、`Ctrl/Cmd + F` 搜索、`Ctrl/Cmd + A` 全选，按 `?` 查看快捷键帮助。
 
@@ -106,7 +106,7 @@ flowchart LR
 | storage-service | MinIO 对象操作、分片、Range、缩略图和预签名 URL；不访问业务数据库 |
 | share-service | 分享链接、提取码、有效期与统计；拥有分享库 |
 | notification-service | 站内通知持久化及 SSE 推送；拥有通知库 |
-| ai-service | API 提供索引状态与重建入口；Worker 消费文件事件、解析文本并维护 Qdrant；拥有 AI 库 |
+| ai-service | API 提供语义搜索（支持格式与目录范围过滤）、索引状态/重建/补建与版本化 AI 摘要/标签/重命名建议；Worker 负责多格式解析与向量维护；拥有 AI 库 |
 
 - **可靠事件**：业务数据与 Outbox 同事务提交，RabbitMQ 确认投递，消费者使用 Inbox 去重。
 - **文件生命周期**：删除递增分享版本，防止消息延迟导致旧链接复活；永久删除通过持久化任务重试物理对象清理。
@@ -118,14 +118,19 @@ flowchart LR
 
 分享下载、预览及缩略图的签名时长限制在分享剩余有效期以内。取消分享会阻止新签名，但已发出的对象存储直链仍可用至其签名到期。SSE 每个服务实例最多 5000 条连接、每用户最多 8 条连接。
 
-AI 当前完成索引基础闭环、后端语义搜索 API 和前端内容搜索结果页：TXT/Markdown 上传与恢复事件、租约领取、失败退避、Qdrant 入库/删除清理、文件详情索引状态与手动重建、用户级检索过滤与文件版本复核，并提供 OpenAI-compatible Embedding Adapter。用户可从原文件名搜索结果切换到 AI 内容搜索，查看命中片段、相关度并预览源文件；恢复文件会通过事务 Outbox 自动建立新版本索引。Compose 默认配置为百炼 `qwen3.7-text-embedding`、1024 维、每批 20 条，API Key 必须通过环境变量注入；固定 30 条中文评测集已取得 Recall@5 1.000、MRR@5 0.9833。由合成 `file.uploaded.v1` 事件驱动的真实基础设施流水线，以及浏览器直传 TXT → Outbox/RabbitMQ → 百炼 Embedding → Qdrant → 索引就绪 → AI 内容搜索命中的完整 UI 链路均已通过本地隔离验收。按当前精简版范围，单文件问答和 PDF/DOCX 解析暂不开发，详见 [AI MVP 开发设计](docs/AI_MVP_DEVELOPMENT.md)。文件夹分享和完整文件版本历史也不在当前范围。
+AI 当前已完成核心检索、预览定位与单文件智能整理闭环（Phase 1 + M1 + M2）：
+- **多格式索引与高精度检索（Phase 1）**：支持 TXT / Markdown / PDF（Poppler `pdftotext -raw`，含双栏阅读顺序修复与软换行清洗）/ DOCX（标准库流式 XML）`100 MiB` 临时文件流式解析与 `600` 字符/`100` 重叠分块；通过上传/恢复事件驱动、租约领取、失败退避与永久失败分类维护 Qdrant 索引，并支持详情态状态轮询、单文件重建及存量历史文档一键补索引（`POST /ai/reindex-missing`）。检索采用 Qdrant `/points/query/groups` 按 `file_id` 分组聚合、词面与中英权重混合重排、`MinScore` 阈值过滤与尾部分数截断，并实时回查 `file-service` 校验版本与最新文件名；Compose 默认配置百炼 `qwen3.7-text-embedding`（1024 维、每批 20 条）与 `qwen-plus`（API Key 须通过环境变量注入），固定 30 条中文评测集已取得 **Recall@5 1.000、MRR@5 0.9833**。
+- **搜索范围筛选与预览高亮闭环（M1）**：`POST /ai/search` 新增 `extensions` 与 `folderId` 过滤，结合 `file-service` 内部 RPC `files/subtree-ids`（递归 CTE 实时查询子树 ID）与 Qdrant `file_id` 索引过滤，避免移动目录后向量 payload 漂移且支持空目录短路。前端提供顶栏「文件名 / AI 内容」直切、文件名 0 命中自动语义兜底、「全部 / PDF / Word / Markdown / TXT」与「全部目录 / 当前文件夹」胶囊筛选；抽离 XSS 安全高亮引擎，打通 TXT 受控高亮、Markdown `TreeWalker` 行内高亮与 `pdfjs-dist` 本地离线增强预览（内置 CJK cmaps、页内高亮框叠加，加载异常自动降级原生 `iframe`），统一支持「上一处 / 下一处」定位跳转。
+- **版本化摘要联动标签与建议重命名（M2）**：`GET/POST /ai/files/:fileId/summary` 在单次 LLM 调用内同步生成要点摘要、2–4 个推荐标签及扩展名受控的建议文件名（剔除路径分隔符并强制保留原扩展名），按 `(file_id, file_version)` 缓存落库；前端在搜索结果卡片、右侧详情面板与预览弹窗展示，并提供显式 **「采纳重命名」** 按钮由用户手动确认生效（未点击前原文件零改动）。
+
+全盘无边界对话机器人、静默自动改名、文件夹分享和完整文件版本历史不在当前范围内。
 
 ## 技术栈
 
 | 层级 | 技术 |
 | --- | --- |
 | Web | Vue 3、Vue Router 4、Vuex 4、Element Plus、Axios |
-| 内容与上传 | Marked、DOMPurify、SparkMD5 |
+| 内容与上传 | Marked、DOMPurify、SparkMD5、PDF.js（`pdfjs-dist`） |
 | API | Go 1.25.6、Gin、GORM、Viper、slog |
 | 数据 | MySQL 8、Redis、MinIO、RabbitMQ、Qdrant（AI 可选） |
 | 工程化 | Vue CLI 5、Go Modules、npm、Docker Compose、GitHub Actions |
@@ -167,7 +172,7 @@ docker compose --env-file deploy/.env -f deploy/compose.yaml ps
 
 Dockerfile 已将 Go 编译固定为单任务、最多 1 个 CPU 核。开发 AI 功能时优先只启动基础设施并在宿主机运行目标服务；不要反复全量构建所有微服务。
 
-Compose 在全新数据卷中创建五个数据库及独立账号，服务通过开发用 AutoMigrate 创建所属表。已有 MySQL 数据卷不会重新执行初始化脚本，需手动创建 `cloudbox_ai` 及账号并应用 [AI 索引迁移](deploy/migrations/20261203_ai_index.sql)。**已有数据必须先按 [迁移指南](deploy/MIGRATION.md) 备份并迁移，不要用包含 DROP TABLE 的 `db.sql` 升级现有数据库。**
+Compose 在全新数据卷中创建五个数据库及独立账号，服务通过开发用 AutoMigrate 创建所属表。已有 MySQL 数据卷不会重新执行初始化脚本，需手动创建 `cloudbox_ai` 及账号，并在关闭 `GCS_AUTO_MIGRATE=true` 时依次应用 [AI 索引迁移](deploy/migrations/20261203_ai_index.sql)、[AI 摘要迁移](deploy/migrations/20261207_ai_summary.sql) 与 [AI 摘要标签与重命名迁移](deploy/migrations/20261209_ai_summary_tags_rename.sql)。**已有数据必须先按 [迁移指南](deploy/MIGRATION.md) 备份并迁移，不要用包含 DROP TABLE 的 `db.sql` 升级现有数据库。**
 
 - 网关：`http://localhost:8081`。
 - MinIO S3：`http://localhost:9000`；控制台：`http://localhost:9001`。
@@ -276,6 +281,7 @@ backend/services/file-service/
 | 回收站 | `/recycle` 及单个/批量恢复、永久删除接口 |
 | 分享 | `/share` 管理接口，`/s/:token` 公开访问与下载 |
 | 通知 | `/notification` 管理接口与 `/notification/stream` SSE 流 |
+| AI | `POST /ai/search`（支持 `extensions` / `folderId` 范围过滤）、`POST /ai/reindex-missing`，`GET /ai/files/:fileId/status`、`POST /ai/files/:fileId/reindex`，`GET/POST /ai/files/:fileId/summary`（要点摘要、推荐标签与重命名建议） |
 
 浏览器通过网关的 `/api` 前缀访问上述接口；网关转发到所属服务。受保护接口校验会话，写操作进行 CSRF 校验；公开分享接口按 IP 限流，并对提取码错误进行额外保护。
 

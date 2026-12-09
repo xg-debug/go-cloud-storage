@@ -1,3 +1,4 @@
+const path = require('path')
 const { defineConfig } = require('@vue/cli-service')
 const AutoImport = require('unplugin-auto-import/webpack')
 const Components = require('unplugin-vue-components/webpack')
@@ -50,6 +51,13 @@ module.exports = defineConfig({
             test: /[\\/]node_modules[\\/](marked)[\\/]/,
             priority: 20,
             reuseExistingChunk: true
+          },
+          pdfjs: {
+            name: 'chunk-pdfjs',
+            test: /[\\/]node_modules[\\/]pdfjs-dist[\\/]/,
+            priority: 25,
+            chunks: 'async',
+            reuseExistingChunk: true
           }
         }
       }
@@ -67,6 +75,26 @@ module.exports = defineConfig({
     if (config.plugins.has('extract-css')) {
       config.plugin('extract-css').tap(args => {
         args[0].ignoreOrder = true
+        return args
+      })
+    }
+    if (config.plugins.has('copy')) {
+      config.plugin('copy').tap(args => {
+        const patterns = [
+          {
+            from: path.resolve(__dirname, 'node_modules/pdfjs-dist/legacy/build/pdf.worker.min.js'),
+            to: 'pdfjs/pdf.worker.min.js'
+          },
+          {
+            from: path.resolve(__dirname, 'node_modules/pdfjs-dist/cmaps'),
+            to: 'pdfjs/cmaps'
+          }
+        ]
+        if (Array.isArray(args[0])) {
+          args[0].push(...patterns)
+        } else if (args[0] && Array.isArray(args[0].patterns)) {
+          args[0].patterns.push(...patterns)
+        }
         return args
       })
     }

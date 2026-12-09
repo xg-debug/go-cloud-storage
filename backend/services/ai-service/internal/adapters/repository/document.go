@@ -14,8 +14,8 @@ import (
 )
 
 var (
-	ErrNotFound = errors.New("AI document not found")
-	ErrBusy     = errors.New("AI document is currently being processed")
+	ErrNotFound = ports.ErrDocumentNotFound
+	ErrBusy     = ports.ErrIndexBusy
 	ErrNoWork   = ports.ErrNoIndexWork
 )
 
@@ -39,6 +39,27 @@ func (r *DocumentRepository) Latest(ctx context.Context, userID int, fileID stri
 		return nil, ErrNotFound
 	}
 	return &document, err
+}
+
+func (r *DocumentRepository) LatestByFileIDs(ctx context.Context, userID int, fileIDs []string) (map[string]domain.Document, error) {
+	result := make(map[string]domain.Document, len(fileIDs))
+	if userID <= 0 || len(fileIDs) == 0 {
+		return result, nil
+	}
+	var documents []domain.Document
+	err := r.DB.WithContext(ctx).
+		Where("user_id = ? AND file_id IN ?", userID, fileIDs).
+		Order("file_id ASC, file_version DESC").
+		Find(&documents).Error
+	if err != nil {
+		return nil, err
+	}
+	for _, doc := range documents {
+		if _, exists := result[doc.FileID]; !exists {
+			result[doc.FileID] = doc
+		}
+	}
+	return result, nil
 }
 
 func (r *DocumentRepository) Save(ctx context.Context, document *domain.Document) error {

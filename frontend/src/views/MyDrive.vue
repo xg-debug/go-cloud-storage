@@ -20,9 +20,9 @@
       </div>
     </header>
 
-    <div class="workspace-toolbar">
+    <div v-if="!aiSearchActive" class="workspace-toolbar">
       <div class="workspace-toolbar-left">
-        <strong>{{ aiSearchActive ? 'AI 语义搜索' : (isSearching ? '文件名搜索结果' : (isInFolder ? currentPath[currentPath.length - 1] : '全部文件')) }}</strong>
+        <strong>{{ isSearching ? '文件名搜索结果' : (isInFolder ? currentPath[currentPath.length - 1] : '全部文件') }}</strong>
         <span v-if="!isSearching && fileList.length > 0" class="drive-sort-inline">
           <el-radio-group v-model="sortBy" size="small" @change="loadFiles">
             <el-radio-button value="created_at">时间</el-radio-button>
@@ -32,7 +32,7 @@
           <el-button size="small" link :icon="sortOrder === 'asc' ? SortUp : SortDown" :title="sortOrder === 'asc' ? '升序' : '降序'" @click="toggleSortOrder" />
         </span>
       </div>
-      <el-button v-if="!aiSearchActive" class="view-toggle-btn" size="small" @click="viewMode = viewMode === 'grid' ? 'list' : 'grid'" :title="viewMode === 'grid' ? '切换列表视图' : '切换网格视图'">
+      <el-button class="view-toggle-btn" size="small" @click="viewMode = viewMode === 'grid' ? 'list' : 'grid'" :title="viewMode === 'grid' ? '切换列表视图' : '切换网格视图'">
         <el-icon :size="16"><component :is="viewMode === 'grid' ? List : Grid" /></el-icon>
       </el-button>
     </div>
@@ -40,13 +40,16 @@
     <FileUploadDialog v-model="uploadDialogVisible" :parent-id="currentParentId" @success="handleUploadSuccess" />
 
     <!-- Search banner -->
-    <div v-if="isSearching" class="drive-search-banner">
+    <div v-if="isSearching" class="drive-search-banner" :class="{ 'is-ai': aiSearchActive }">
       <div class="drive-search-copy">
         <el-icon><Search /></el-icon>
-        <span>{{ aiSearchActive ? '按内容语义' : '按文件名' }}搜索“{{ searchKeyword }}”</span>
-        <span class="drive-search-count">{{ aiSearchActive ? aiResults.length : total }} 个结果</span>
+        <span>{{ aiSearchActive ? 'AI 内容搜索' : '按文件名搜索' }}“{{ searchKeyword }}”</span>
+        <span class="drive-search-count">{{ aiSearchActive ? `${aiResults.length} 个相关文档` : `${total} 个结果` }}</span>
+        <span v-if="aiSearchActive" class="drive-search-scope">· 仅来自你的 TXT / MD / PDF / DOCX</span>
       </div>
       <div class="drive-search-actions">
+        <el-button v-if="aiSearchActive" size="small" plain :loading="aiBackfilling" @click="handleBackfillMissing">同步历史文档索引</el-button>
+        <el-button v-if="aiSearchActive && !aiSearchLoading" size="small" link type="primary" @click="performAISearch(searchKeyword)">重新搜索</el-button>
         <el-button v-if="!aiSearchActive" type="primary" plain size="small" :icon="Search" @click="switchSearchMode('ai')">使用 AI 搜内容</el-button>
         <el-button v-else plain size="small" @click="switchSearchMode('file')">切换文件名搜索</el-button>
         <el-button type="primary" link size="small" @click="exitSearch">清除搜索</el-button>
@@ -58,12 +61,33 @@
       <div class="drive-files" v-loading="aiSearchActive ? aiSearchLoading : loading" :element-loading-text="aiSearchActive ? '正在理解搜索内容…' : '正在加载…'">
       <!-- AI semantic results -->
       <section v-if="aiSearchActive" class="ai-search-results" aria-live="polite">
-        <div class="ai-search-note">
-          <div>
-            <strong>AI 会查找内容含义相近的片段</strong>
-            <p>当前支持已完成索引的 TXT 和 Markdown 文件；结果仅来自你的文件。</p>
+        <div class="ai-filter-bar">
+          <div class="ai-filter-group" role="group" aria-label="按格式筛选">
+            <button
+              v-for="opt in AI_TYPE_FILTER_OPTIONS"
+              :key="opt.value"
+              type="button"
+              class="ai-filter-pill"
+              :class="{ 'is-active': aiTypeFilter === opt.value }"
+              @click="selectAITypeFilter(opt.value)"
+            >{{ opt.label }}</button>
           </div>
-          <el-button v-if="!aiSearchLoading" size="small" link type="primary" @click="performAISearch(searchKeyword)">重新搜索</el-button>
+          <div class="ai-filter-group" role="group" aria-label="按目录范围筛选">
+            <button
+              type="button"
+              class="ai-filter-pill"
+              :class="{ 'is-active': aiFolderScope === 'all' }"
+              @click="selectAIFolderScope('all')"
+            >全部目录</button>
+            <button
+              type="button"
+              class="ai-filter-pill"
+              :class="{ 'is-active': aiFolderScope === 'current' && isInFolder }"
+              :disabled="!isInFolder"
+              :title="isInFolder ? `仅搜索“${currentFolderLabel}”及其子目录` : '进入子文件夹后可限定当前目录'"
+              @click="selectAIFolderScope('current')"
+            >{{ isInFolder ? `当前文件夹 · ${currentFolderLabel}` : '当前文件夹' }}</button>
+          </div>
         </div>
 
         <div v-if="aiSearchError" class="ai-search-error" role="alert">
@@ -73,24 +97,95 @@
         </div>
 
         <div v-else-if="!aiSearchLoading && aiResults.length" class="ai-result-list">
-          <article v-for="(result, index) in aiResults" :key="`${result.fileId}-${result.version}-${result.page}-${index}`" class="ai-result-card" @dblclick="openAIResult(result)">
-            <div class="ai-result-icon"><el-icon :size="24" :color="getFileIconColor(result.fileName, false)"><component :is="getFileIcon(result.fileName, false)" /></el-icon></div>
+          <article v-for="(result, index) in aiResults" :key="`${result.fileId}-${result.version}-${index}`" class="ai-result-card" @dblclick="openAIResult(result)">
+            <div class="ai-result-icon"><el-icon :size="22" :color="getFileIconColor(result.fileName, false)"><component :is="getFileIcon(result.fileName, false)" /></el-icon></div>
             <div class="ai-result-content">
               <div class="ai-result-title-row">
                 <strong :title="result.fileName">{{ result.fileName }}</strong>
-                <span class="ai-result-score">相关度 {{ formatAIScore(result.score) }}</span>
+                <span v-if="fileExtensionBadge(result.fileName)" class="ai-result-ext">{{ fileExtensionBadge(result.fileName) }}</span>
+                <span class="ai-result-score" :class="scoreBadgeClass(result.score)">相关度 {{ formatAIScore(result.score) }}</span>
+                <span v-if="result.page" class="ai-result-loc-pill">第 {{ result.page }} 页</span>
+                <span v-if="result.heading" class="ai-result-loc-pill">{{ result.heading }}</span>
               </div>
-              <div v-if="result.heading || result.page" class="ai-result-location">
-                <span v-if="result.heading">{{ result.heading }}</span>
-                <span v-if="result.page">第 {{ result.page }} 页</span>
+              <p class="ai-result-snippet" v-html="buildHighlightedSnippet(result.text, searchKeyword, 180)"></p>
+
+              <div v-if="aiCardSummaryOpen[result.fileId]" class="ai-card-summary" @click.stop>
+                <div class="ai-card-summary-head">
+                  <strong>AI 要点摘要</strong>
+                  <el-button
+                    v-if="aiSummaryCache[result.fileId]"
+                    size="small"
+                    link
+                    type="primary"
+                    :loading="!!aiSummaryLoadingMap[result.fileId]"
+                    @click="generateAISummary(result.fileId, true)"
+                  >重新生成</el-button>
+                </div>
+                <div v-if="aiSummaryLoadingMap[result.fileId]" class="details-ai-summary-state">正在提炼文档要点…</div>
+                <div v-else-if="aiSummaryErrorMap[result.fileId]" class="details-ai-summary-error">
+                  <p>{{ aiSummaryErrorMap[result.fileId] }}</p>
+                  <el-button size="small" plain @click="generateAISummary(result.fileId, false)">重试</el-button>
+                </div>
+                <div v-else-if="aiSummaryCache[result.fileId]" class="details-ai-summary-body">
+                  <p class="details-ai-overview">{{ aiSummaryCache[result.fileId].summary }}</p>
+                  <ul v-if="aiSummaryCache[result.fileId].points?.length" class="details-ai-points">
+                    <li v-for="(pt, pIdx) in aiSummaryCache[result.fileId].points" :key="pIdx">{{ pt }}</li>
+                  </ul>
+                  <div v-if="aiSummaryCache[result.fileId].tags?.length" class="ai-summary-tags">
+                    <span class="ai-summary-meta-label">推荐标签</span>
+                    <span v-for="(tag, tIdx) in aiSummaryCache[result.fileId].tags" :key="tIdx" class="ai-tag-pill">{{ tag }}</span>
+                  </div>
+                  <div v-if="aiSummaryCache[result.fileId].suggestedName" class="ai-rename-suggest">
+                    <span class="ai-summary-meta-label">建议文件名</span>
+                    <span class="ai-rename-name" :title="aiSummaryCache[result.fileId].suggestedName">{{ aiSummaryCache[result.fileId].suggestedName }}</span>
+                    <span v-if="aiSummaryCache[result.fileId].suggestedName === result.fileName" class="ai-rename-adopted">已采纳</span>
+                    <el-button
+                      v-else
+                      size="small"
+                      type="primary"
+                      plain
+                      :loading="!!aiRenamingMap[result.fileId]"
+                      @click="adoptSuggestedRename(result.fileId, aiSummaryCache[result.fileId].suggestedName)"
+                    >采纳重命名</el-button>
+                  </div>
+                </div>
               </div>
-              <p class="ai-result-snippet">{{ result.text }}</p>
+
+              <div v-if="result.matches?.length > 1" class="ai-result-subwrap">
+                <button
+                  type="button"
+                  class="ai-result-expand-link"
+                  @click.stop="toggleResultExpanded(result.fileId)"
+                >{{ expandedAIResults[result.fileId] ? '收起其余片段 ▴' : `展开其余 ${result.matches.length - 1} 处相关片段 ▾` }}</button>
+                <div v-if="expandedAIResults[result.fileId]" class="ai-result-submatches">
+                  <div v-for="(snippet, sIdx) in result.matches.slice(1)" :key="sIdx" class="ai-submatch-item">
+                    <div class="ai-submatch-meta">
+                      <span>相关度 {{ formatAIScore(snippet.score) }}</span>
+                      <span v-if="snippet.page">第 {{ snippet.page }} 页</span>
+                      <span v-if="snippet.heading">{{ snippet.heading }}</span>
+                      <el-button size="small" link type="primary" @click.stop="openAIResult(result, snippet)">从此位置预览</el-button>
+                    </div>
+                    <p class="ai-submatch-text" v-html="buildHighlightedSnippet(snippet.text, searchKeyword, 150)"></p>
+                  </div>
+                </div>
+              </div>
             </div>
-            <el-button type="primary" plain size="small" :icon="View" @click.stop="openAIResult(result)">预览文件</el-button>
+            <div class="ai-result-actions">
+              <el-button size="small" plain :loading="!!aiSummaryLoadingMap[result.fileId]" @click.stop="toggleCardSummary(result.fileId)">
+                {{ aiCardSummaryOpen[result.fileId] ? '收起摘要' : 'AI 摘要' }}
+              </el-button>
+              <el-button type="primary" plain size="small" :icon="View" @click.stop="openAIResult(result)">预览</el-button>
+            </div>
           </article>
         </div>
 
-        <EmptyState v-else-if="!aiSearchLoading" :icon="Search" title="没有找到相关内容" description="请换一种说法，或确认 TXT/Markdown 文件已完成 AI 索引" />
+        <div v-else-if="!aiSearchLoading" class="ai-empty-wrap">
+          <EmptyState :icon="Search" title="没有找到相关内容" description="请换一种说法，或确认 TXT/Markdown/PDF/DOCX 文件已完成 AI 索引；结果仅来自你的文件" />
+          <div class="ai-empty-actions">
+            <el-button v-if="hasActiveAIFilters" plain size="small" @click="resetAIFilters">重置筛选条件</el-button>
+            <el-button plain size="small" :loading="aiBackfilling" @click="handleBackfillMissing">同步历史文档索引</el-button>
+          </div>
+        </div>
       </section>
 
       <!-- Grid -->
@@ -128,6 +223,7 @@
                   <el-dropdown-item command="star"><el-icon><Star /></el-icon>收藏</el-dropdown-item>
                   <el-dropdown-item command="download" v-if="!item.is_dir"><el-icon><Download /></el-icon>下载</el-dropdown-item>
                   <el-dropdown-item command="preview" v-if="!item.is_dir"><el-icon><View /></el-icon>预览</el-dropdown-item>
+                  <el-dropdown-item command="aiSummary" v-if="isFileAIEligible(item)"><el-icon><Search /></el-icon>AI 要点摘要</el-dropdown-item>
                   <el-dropdown-item command="share"><el-icon><Share /></el-icon>分享</el-dropdown-item>
                   <el-dropdown-item command="move"><el-icon><FolderOpened /></el-icon>移动</el-dropdown-item>
                   <el-dropdown-item divided command="delete"><el-icon><Delete /></el-icon>删除</el-dropdown-item>
@@ -193,6 +289,7 @@
                   <el-button size="small" link>更多<el-icon style="margin-left:2px;"><ArrowDown /></el-icon></el-button>
                   <template #dropdown>
                     <el-dropdown-menu>
+                      <el-dropdown-item v-if="isFileAIEligible(row)" command="aiSummary"><el-icon><Search /></el-icon>AI 要点摘要</el-dropdown-item>
                       <el-dropdown-item command="share"><el-icon><Share /></el-icon>分享</el-dropdown-item>
                       <el-dropdown-item command="star"><el-icon><Star /></el-icon>收藏</el-dropdown-item>
                       <el-dropdown-item command="move"><el-icon><FolderOpened /></el-icon>移动</el-dropdown-item>
@@ -217,6 +314,33 @@
 
       <!-- Empty -->
       <EmptyState v-if="!aiSearchActive && !loading && fileList.length === 0" :icon="Folder" :title="isSearching ? '没有找到匹配文件' : '此文件夹为空'" :description="isSearching ? '试试其他关键词，或使用 AI 搜索文件内容' : '拖拽文件到此处或点击上传按钮'" />
+      <section v-if="!aiSearchActive && !loading && fileList.length === 0 && isSearching && fallbackAIResults.length" class="ai-fallback-panel" aria-live="polite">
+        <div class="ai-fallback-head">
+          <div>
+            <strong>文件名未找到，但 AI 在以下文件内容中找到了相关片段</strong>
+            <p>点击即可预览源文件或进入完整 AI 内容搜索</p>
+          </div>
+          <el-button type="primary" plain size="small" @click="switchSearchMode('ai')">进入完整 AI 搜索</el-button>
+        </div>
+        <div class="ai-result-list">
+          <article v-for="(result, index) in fallbackAIResults" :key="`fallback-${result.fileId}-${index}`" class="ai-result-card" @dblclick="openAIResult(result)">
+            <div class="ai-result-icon"><el-icon :size="24" :color="getFileIconColor(result.fileName, false)"><component :is="getFileIcon(result.fileName, false)" /></el-icon></div>
+            <div class="ai-result-content">
+              <div class="ai-result-title-row">
+                <strong :title="result.fileName">{{ result.fileName }}</strong>
+                <span v-if="fileExtensionBadge(result.fileName)" class="ai-result-ext">{{ fileExtensionBadge(result.fileName) }}</span>
+                <span class="ai-result-score" :class="scoreBadgeClass(result.score)">相关度 {{ formatAIScore(result.score) }}</span>
+                <span v-if="result.page" class="ai-result-loc-pill">第 {{ result.page }} 页</span>
+                <span v-if="result.heading" class="ai-result-loc-pill">{{ result.heading }}</span>
+              </div>
+              <p class="ai-result-snippet" v-html="buildHighlightedSnippet(result.text, searchKeyword, 180)"></p>
+            </div>
+            <div class="ai-result-actions">
+              <el-button type="primary" plain size="small" :icon="View" @click.stop="openAIResult(result)">预览</el-button>
+            </div>
+          </article>
+        </div>
+      </section>
       </div>
 
       <aside v-if="selectedFile" class="file-details" aria-label="文件详情">
@@ -252,6 +376,54 @@
             @click="handleAIReindex"
           >{{ aiIndexStatus === 'ready' ? '重新建立索引' : '建立 AI 索引' }}</el-button>
           <el-button v-else-if="aiIndexStatus === 'unavailable'" size="small" plain @click="loadSelectedFileAIIndex(selectedFile.id)">重试查询</el-button>
+        </section>
+        <section v-if="selectedFileAIEligible && aiIndexStatus === 'ready'" class="details-ai-summary" aria-live="polite">
+          <div class="details-ai-head">
+            <strong>AI 要点摘要</strong>
+            <el-button
+              v-if="selectedFileSummary"
+              size="small"
+              link
+              type="primary"
+              :loading="!!aiSummaryLoadingMap[selectedFile.id]"
+              @click="generateAISummary(selectedFile.id, true)"
+            >重新生成</el-button>
+          </div>
+          <div v-if="aiSummaryLoadingMap[selectedFile.id]" class="details-ai-summary-state">正在提炼文档要点…</div>
+          <div v-else-if="aiSummaryErrorMap[selectedFile.id]" class="details-ai-summary-error">
+            <p>{{ aiSummaryErrorMap[selectedFile.id] }}</p>
+            <el-button size="small" plain @click="generateAISummary(selectedFile.id, false)">重试</el-button>
+          </div>
+          <div v-else-if="selectedFileSummary" class="details-ai-summary-body">
+            <p class="details-ai-overview">{{ selectedFileSummary.summary }}</p>
+            <ul v-if="selectedFileSummary.points?.length" class="details-ai-points">
+              <li v-for="(pt, pIdx) in selectedFileSummary.points" :key="pIdx">{{ pt }}</li>
+            </ul>
+            <div v-if="selectedFileSummary.tags?.length" class="ai-summary-tags">
+              <span class="ai-summary-meta-label">推荐标签</span>
+              <span v-for="(tag, tIdx) in selectedFileSummary.tags" :key="tIdx" class="ai-tag-pill">{{ tag }}</span>
+            </div>
+            <div v-if="selectedFileSummary.suggestedName" class="ai-rename-suggest">
+              <span class="ai-summary-meta-label">建议文件名</span>
+              <span class="ai-rename-name" :title="selectedFileSummary.suggestedName">{{ selectedFileSummary.suggestedName }}</span>
+              <span v-if="selectedFileSummary.suggestedName === selectedFile.name" class="ai-rename-adopted">已采纳</span>
+              <el-button
+                v-else
+                size="small"
+                type="primary"
+                plain
+                :loading="!!aiRenamingMap[selectedFile.id]"
+                @click="adoptSuggestedRename(selectedFile.id, selectedFileSummary.suggestedName)"
+              >采纳重命名</el-button>
+            </div>
+            <div v-if="selectedFileSummary.updatedAt" class="details-ai-time">
+              {{ selectedFileSummary.model ? `${selectedFileSummary.model} · ` : '' }}{{ formatTime(selectedFileSummary.updatedAt) }}
+            </div>
+          </div>
+          <div v-else class="details-ai-summary-empty">
+            <p>按需提炼核心内容与 3–5 条要点。</p>
+            <el-button size="small" type="primary" plain @click="generateAISummary(selectedFile.id, false)">生成 AI 摘要</el-button>
+          </div>
         </section>
         <dl class="details-meta">
           <div><dt>类型</dt><dd>{{ selectedFile.is_dir ? '文件夹' : selectedFileType }}</dd></div>
@@ -351,8 +523,67 @@
       </template>
     </el-dialog>
 
-    <el-dialog v-model="previewVisible" :title="previewTitle" width="900px" top="5vh" destroy-on-close>
+    <el-dialog v-model="previewVisible" :title="previewTitle" width="900px" top="5vh" destroy-on-close @close="closePreviewDialog">
       <div v-loading="previewLoading" class="preview-body">
+        <div v-if="!previewLoading && previewData && previewAIEligible" class="preview-summary-bar">
+          <div class="preview-summary-bar-head">
+            <el-button size="small" type="primary" plain :loading="!!aiSummaryLoadingMap[previewData.id]" @click="togglePreviewSummary">
+              {{ previewSummaryOpen ? '收起 AI 要点摘要' : 'AI 要点摘要' }}
+            </el-button>
+            <el-button
+              v-if="previewSummaryOpen && previewSummary"
+              size="small"
+              link
+              type="primary"
+              :loading="!!aiSummaryLoadingMap[previewData.id]"
+              @click="generateAISummary(previewData.id, true)"
+            >重新生成</el-button>
+          </div>
+          <div v-if="previewSummaryOpen" class="preview-summary-card">
+            <div v-if="aiSummaryLoadingMap[previewData.id]" class="details-ai-summary-state">正在提炼文档要点…</div>
+            <div v-else-if="aiSummaryErrorMap[previewData.id]" class="details-ai-summary-error">
+              <p>{{ aiSummaryErrorMap[previewData.id] }}</p>
+              <el-button size="small" plain @click="generateAISummary(previewData.id, false)">重试</el-button>
+            </div>
+            <div v-else-if="previewSummary" class="details-ai-summary-body">
+              <p class="details-ai-overview">{{ previewSummary.summary }}</p>
+              <ul v-if="previewSummary.points?.length" class="details-ai-points">
+                <li v-for="(pt, pIdx) in previewSummary.points" :key="pIdx">{{ pt }}</li>
+              </ul>
+              <div v-if="previewSummary.tags?.length" class="ai-summary-tags">
+                <span class="ai-summary-meta-label">推荐标签</span>
+                <span v-for="(tag, tIdx) in previewSummary.tags" :key="tIdx" class="ai-tag-pill">{{ tag }}</span>
+              </div>
+              <div v-if="previewSummary.suggestedName" class="ai-rename-suggest">
+                <span class="ai-summary-meta-label">建议文件名</span>
+                <span class="ai-rename-name" :title="previewSummary.suggestedName">{{ previewSummary.suggestedName }}</span>
+                <span v-if="previewSummary.suggestedName === previewData.name" class="ai-rename-adopted">已采纳</span>
+                <el-button
+                  v-else
+                  size="small"
+                  type="primary"
+                  plain
+                  :loading="!!aiRenamingMap[previewData.id]"
+                  @click="adoptSuggestedRename(previewData.id, previewSummary.suggestedName)"
+                >采纳重命名</el-button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div v-if="previewMatch && !previewLoading && previewData" class="preview-match-banner">
+          <div class="preview-match-meta">
+            <strong>AI 命中定位</strong>
+            <span v-if="previewMatch.heading">{{ previewMatch.heading }}</span>
+            <span v-if="previewMatch.page">第 {{ previewMatch.page }} 页</span>
+            <div v-if="previewHitCount > 0" class="preview-match-nav">
+              <span>命中 {{ previewHitIndex + 1 }} / {{ previewHitCount }}</span>
+              <el-button size="small" link :disabled="previewHitCount <= 1" @click="navigatePreviewHit(-1)">上一处</el-button>
+              <el-button size="small" link :disabled="previewHitCount <= 1" @click="navigatePreviewHit(1)">下一处</el-button>
+            </div>
+          </div>
+          <p class="preview-match-text">{{ previewMatch.text }}</p>
+          <button type="button" class="preview-match-close" title="关闭定位提示" @click="previewMatch = null"><el-icon :size="14"><Close /></el-icon></button>
+        </div>
         <template v-if="previewData">
           <div v-if="previewData.preview_type === 'image'" class="preview-img-wrap">
             <button v-if="imageNav.hasPrev" class="preview-nav preview-nav-prev" @click="navImage(-1)"><el-icon :size="28"><ArrowLeft /></el-icon></button>
@@ -361,10 +592,20 @@
           </div>
           <video v-else-if="previewData.preview_type === 'video'" :src="previewData.file_url" controls class="preview-video" />
           <audio v-else-if="previewData.preview_type === 'audio'" :src="previewData.file_url" controls class="preview-audio" />
-          <iframe v-else-if="previewData.preview_type === 'pdf'" :src="previewData.file_url" class="preview-frame" />
+          <PdfPreviewViewer
+            v-else-if="previewData.preview_type === 'pdf'"
+            ref="pdfViewerRef"
+            :url="previewData.file_url"
+            :fallback-url="pdfPreviewUrl"
+            :initial-page="Number(previewMatch?.page || 1)"
+            :highlight-query="previewMatch?.query || ''"
+            :highlight-text="previewMatch?.text || ''"
+            @hits-change="onPdfHitsChange"
+          />
           <iframe v-else-if="previewData.preview_type === 'office'" :src="previewData.office_preview_url" class="preview-frame" />
+          <div v-else-if="previewData.preview_type === 'text' && !textPreviewFallback" ref="textPreviewRef" class="preview-text" v-html="highlightedTextHtml"></div>
           <iframe v-else-if="previewData.preview_type === 'text'" :src="previewData.file_url" class="preview-frame" />
-          <div v-else-if="previewData.preview_type === 'markdown'" class="preview-markdown" v-html="markdownHtml"></div>
+          <div v-else-if="previewData.preview_type === 'markdown'" ref="markdownPreviewRef" class="preview-markdown" v-html="markdownHtml"></div>
           <div v-else class="preview-unsupported">此文件类型暂不支持在线预览</div>
         </template>
       </div>
@@ -377,7 +618,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, watch, onUnmounted } from 'vue'
+import { ref, computed, nextTick, onMounted, watch, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useStore } from 'vuex'
 import { ElMessage } from 'element-plus'
@@ -391,9 +632,11 @@ import { getFileIcon, getFileIconColor } from '@/utils/fileIcon'
 import CreateShareDialog from '@/components/CreateShareDialog.vue'
 import FileUploadDialog from '@/components/FileUploadDialog.vue'
 import EmptyState from '@/components/EmptyState.vue'
+import PdfPreviewViewer from '@/components/PdfPreviewViewer.vue'
 import { useFileActions } from '@/composables/useFileActions'
 import { renderMarkdown } from '@/utils/markdown'
-import { getAIIndexStatus, reindexAIFile, semanticSearch } from '@/api/ai'
+import { buildHighlightedPlainText, buildHighlightedSnippet, extractHighlightTokens, extractMatchProbes } from '@/utils/previewHighlight'
+import { AI_SUPPORTED_EXTENSIONS, generateAIFileSummary, getAIIndexStatus, getAIFileSummary, reindexAIFile, reindexMissingAIFiles, semanticSearch } from '@/api/ai'
 
 const { download: doDownload, getFileType, isImage, formatTime } = useFileActions()
 
@@ -415,6 +658,19 @@ const aiSearchActive = ref(false)
 const aiSearchLoading = ref(false)
 const aiSearchError = ref('')
 const aiResults = ref([])
+const expandedAIResults = ref({})
+const aiCardSummaryOpen = ref({})
+const aiBackfilling = ref(false)
+const fallbackAIResults = ref([])
+const aiTypeFilter = ref('all')
+const aiFolderScope = ref('all')
+const AI_TYPE_FILTER_OPTIONS = [
+  { value: 'all', label: '全部', extensions: [] },
+  { value: 'pdf', label: 'PDF', extensions: ['pdf'] },
+  { value: 'docx', label: 'Word', extensions: ['docx'] },
+  { value: 'md', label: 'Markdown', extensions: ['md'] },
+  { value: 'txt', label: 'TXT', extensions: ['txt'] }
+]
 const hoveredId = ref(null)
 const selectedIds = ref([])
 const sortBy = ref('created_at')
@@ -425,11 +681,14 @@ const dragId = ref(null)
 const dragOverId = ref(null)
 let searchTimer = null
 let aiSearchRequestId = 0
+let fallbackAIRequestId = 0
 let aiIndexRequestId = 0
 let aiIndexPollTimer = null
 
 // ── Computed ──
 const isInFolder = computed(() => pathIdStack.value.length > 1)
+const currentFolderLabel = computed(() => (currentPath.value.length ? currentPath.value[currentPath.value.length - 1] : '当前文件夹'))
+const hasActiveAIFilters = computed(() => aiTypeFilter.value !== 'all' || (aiFolderScope.value === 'current' && isInFolder.value))
 const searchSummary = computed(() => {
   if (!isSearching.value) return `${total.value} 项内容`
   if (aiSearchActive.value) return `AI 正在按内容搜索“${searchKeyword.value}”`
@@ -446,28 +705,59 @@ const selectedFileType = computed(() => {
     image: '图片', video: '视频', audio: '音频', document: '文档', other: '其他文件'
   }[getFileType(extension)]
 })
-const selectedFileAIEligible = computed(() => {
-  const file = selectedFile.value
+function isFileAIEligible(file) {
   if (!file || file.is_dir) return false
   const extension = String(file.file_extension || file.extension || file.name?.split('.').pop() || '').toLowerCase()
-  return extension === 'txt' || extension === 'md' || extension === 'markdown'
-})
+  return AI_SUPPORTED_EXTENSIONS.includes(extension)
+}
+const selectedFileAIEligible = computed(() => isFileAIEligible(selectedFile.value))
 const aiIndexStatus = ref('idle')
+const aiIndexErrorCode = ref('')
 const aiIndexUpdatedAt = ref('')
 const aiIndexRetryable = ref(false)
 const aiIndexReindexing = ref(false)
+const aiSummaryCache = ref({})
+const aiSummaryLoadingMap = ref({})
+const aiSummaryErrorMap = ref({})
+const aiRenamingMap = ref({})
+const previewSummaryOpen = ref(false)
+const selectedFileSummary = computed(() => {
+  const id = selectedFile.value?.id
+  return id ? aiSummaryCache.value[id] || null : null
+})
+const previewAIEligible = computed(() => {
+  const data = previewData.value
+  if (!data) return false
+  const ext = String(data.extension || data.file_extension || data.name?.split('.').pop() || '').toLowerCase()
+  return AI_SUPPORTED_EXTENSIONS.includes(ext)
+})
+const previewSummary = computed(() => {
+  const id = previewData.value?.id
+  return id ? aiSummaryCache.value[id] || null : null
+})
 const aiIndexStatusLabel = computed(() => ({
   idle: '等待查询', loading: '查询中', missing: '尚未建立', pending: '等待处理', parsing: '正在解析',
   indexing: '正在索引', ready: '已就绪', failed: '处理失败', unsupported: '暂不支持',
   deleting: '正在清理', deleted: '已删除', unavailable: '服务不可用'
 }[aiIndexStatus.value] || '未知状态'))
-const aiIndexStatusDescription = computed(() => ({
-  idle: '选择文件后查询 AI 索引状态。', loading: '正在获取索引状态…', missing: '该文件尚未建立内容索引。',
-  pending: '任务已进入队列，不影响文件的其他操作。', parsing: '正在提取文件文本。', indexing: '正在生成并保存内容向量。',
-  ready: '可在 AI 内容搜索中检索此文件。', failed: aiIndexRetryable.value ? '索引失败，可以重新提交任务。' : '索引失败，请稍后重试。',
-  unsupported: '当前文件格式暂不支持。', deleting: '正在清理该文件的旧索引。', deleted: '该文件的索引已清理。',
-  unavailable: 'AI 服务暂时不可用，不影响文件浏览、下载和分享。'
-}[aiIndexStatus.value] || '索引状态未知。'))
+const aiIndexStatusDescription = computed(() => {
+  if (aiIndexStatus.value === 'failed') {
+    const reasonMap = {
+      empty_document: '文档未包含可提取的文本（如纯图片扫描件或空白文件），无法建立索引。',
+      document_too_large: '文档体积或文本长度超出解析限制，无法建立索引。',
+      invalid_document: '文档结构损坏或受密码保护，暂时无法解析。',
+      parser_unavailable: '当前服务器缺少该格式的解析组件。'
+    }
+    if (reasonMap[aiIndexErrorCode.value]) return reasonMap[aiIndexErrorCode.value]
+  }
+  return ({
+    idle: '选择文件后查询 AI 索引状态。', loading: '正在获取索引状态…', missing: '该文件尚未建立内容索引。',
+    pending: '任务已进入队列，不影响文件的其他操作。', parsing: '正在提取文件文本。', indexing: '正在生成并保存内容向量。',
+    ready: '可在 AI 内容搜索中检索此文件。', failed: aiIndexRetryable.value ? '索引失败，可以重新提交任务。' : '索引失败，请稍后重试。',
+    unsupported: '当前文件格式暂不支持。', deleting: '正在清理该文件的旧索引。', deleted: '该文件的索引已清理。',
+    unavailable: 'AI 服务暂时不可用，不影响文件浏览、下载和分享。'
+  }[aiIndexStatus.value] || '索引状态未知。')
+})
 const aiIndexCanReindex = computed(() => (
   aiIndexStatus.value === 'missing' || aiIndexStatus.value === 'ready' ||
   (aiIndexStatus.value === 'failed' && aiIndexRetryable.value)
@@ -475,15 +765,24 @@ const aiIndexCanReindex = computed(() => (
 
 // ── Context menu ──
 const ctxMenu = ref({ visible: false, x: 0, y: 0, item: null })
-const ctxActions = [
-  { cmd: 'rename', label: '重命名', icon: Edit },
-  { cmd: 'star', label: '收藏', icon: Star },
-  { cmd: 'download', label: '下载', icon: Download },
-  { cmd: 'preview', label: '预览', icon: View },
-  { cmd: 'share', label: '分享', icon: Share },
-  { cmd: 'move', label: '移动', icon: FolderOpened },
-  { cmd: 'delete', label: '删除', icon: Delete, danger: true },
-]
+const ctxActions = computed(() => {
+  const item = ctxMenu.value.item
+  const actions = [
+    { cmd: 'rename', label: '重命名', icon: Edit },
+    { cmd: 'star', label: '收藏', icon: Star },
+    { cmd: 'download', label: '下载', icon: Download },
+    { cmd: 'preview', label: '预览', icon: View },
+  ]
+  if (isFileAIEligible(item)) {
+    actions.push({ cmd: 'aiSummary', label: 'AI 要点摘要', icon: Search })
+  }
+  actions.push(
+    { cmd: 'share', label: '分享', icon: Share },
+    { cmd: 'move', label: '移动', icon: FolderOpened },
+    { cmd: 'delete', label: '删除', icon: Delete, danger: true },
+  )
+  return actions
+})
 
 function showCtxMenu(e, item) {
   ctxMenu.value = { visible: true, x: e.clientX, y: e.clientY, item }
@@ -584,6 +883,28 @@ const previewLoading = ref(false)
 const previewData = ref(null)
 const previewIndex = ref(-1)
 const markdownHtml = ref('')
+const previewMatch = ref(null)
+const markdownPreviewRef = ref(null)
+const textPreviewContent = ref('')
+const textPreviewFallback = ref(false)
+const textPreviewRef = ref(null)
+const pdfViewerRef = ref(null)
+const previewHitCount = ref(0)
+const previewHitIndex = ref(0)
+const highlightedTextResult = computed(() => {
+  if (!textPreviewContent.value) return { html: '', hitCount: 0, initialHitIndex: 0 }
+  return buildHighlightedPlainText(textPreviewContent.value, previewMatch.value?.query || '', previewMatch.value?.text || '')
+})
+const highlightedTextHtml = computed(() => highlightedTextResult.value.html)
+const pdfPreviewUrl = computed(() => {
+  const url = previewData.value?.file_url || ''
+  if (!url) return ''
+  const page = Number(previewMatch.value?.page || 0)
+  if (page > 0 && !url.includes('#')) {
+    return `${url}#page=${page}`
+  }
+  return url
+})
 const imageNav = computed(() => {
   const images = fileList.value.filter(f => !f.is_dir && isImage(f.name || f.extension || ''))
   const idx = previewIndex.value
@@ -606,6 +927,8 @@ const previewTitle = computed(() => {
 let listRequestId = 0
 async function loadFiles() {
   const requestId = ++listRequestId
+  ++fallbackAIRequestId
+  fallbackAIResults.value = []
   loading.value = true
 	try {
 		const res = isSearching.value
@@ -615,8 +938,24 @@ async function loadFiles() {
 		fileList.value = res.list || []
 		total.value = res.total || 0
 		selectedIds.value = []
+		if (isSearching.value && searchKeyword.value && !aiSearchActive.value && (res.total || 0) === 0 && fileList.value.length === 0) {
+			loadFallbackAISearch(searchKeyword.value)
+		}
   } catch { if (requestId === listRequestId) ElMessage.error('加载文件列表失败') }
   finally { if (requestId === listRequestId) loading.value = false }
+}
+
+async function loadFallbackAISearch(kw) {
+  const query = String(kw || '').trim()
+  if (!query) return
+  const requestId = ++fallbackAIRequestId
+  try {
+    const res = await semanticSearch({ query, limit: 5 })
+    if (requestId !== fallbackAIRequestId || aiSearchActive.value || !isSearching.value || fileList.value.length > 0) return
+    fallbackAIResults.value = Array.isArray(res?.items) ? res.items : []
+  } catch {
+    if (requestId === fallbackAIRequestId) fallbackAIResults.value = []
+  }
 }
 
 function findFolderPath(nodes, targetId, path = []) {
@@ -703,6 +1042,7 @@ function handleAction(item, cmd) {
     rename: () => { renameForm.value = { id: item.id, name: item.name }; renameDialogVisible.value = true },
     download: () => handleDownload(item),
     preview: () => handlePreview(item),
+    aiSummary: () => openFileAISummary(item),
     share: () => {
       if (item.is_dir) { ElMessage.warning('暂不支持分享文件夹'); return }
       const extension = item.file_extension || item.name.split('.').pop()
@@ -725,10 +1065,13 @@ async function confirmRename() {
 }
 
 
-async function handlePreview(item, idx) {
+async function handlePreview(item, idx, options = {}) {
   if (!item || item.is_dir) return
 
+  if (!options.preserveMatch) previewMatch.value = null
+  previewSummaryOpen.value = false
   previewLoading.value = true; previewVisible.value = true; previewData.value = null; markdownHtml.value = ''
+  textPreviewContent.value = ''; textPreviewFallback.value = false; previewHitCount.value = 0; previewHitIndex.value = 0
 
   // Track image index for carousel
   const images = fileList.value.filter(f => !f.is_dir && isImage(f.name || f.extension || ''))
@@ -737,14 +1080,284 @@ async function handlePreview(item, idx) {
   try {
     const d = await previewFile(item.id); previewData.value = d
     if (!d.can_preview) ElMessage.warning('不支持在线预览')
-    if (d.preview_type === 'markdown' && d.file_url) {
+    if (d.preview_type === 'text' && d.file_url) {
+      if (Number(d.size || 0) <= 2 * 1024 * 1024) {
+        try {
+          const res = await fetch(d.file_url, { credentials: 'include' })
+          if (!res.ok) throw new Error('预览加载失败')
+          textPreviewContent.value = await res.text()
+          await nextTick()
+          syncTextPreviewHits()
+        } catch {
+          textPreviewFallback.value = true
+        }
+      } else {
+        textPreviewFallback.value = true
+      }
+    } else if (d.preview_type === 'markdown' && d.file_url) {
       const res = await fetch(d.file_url)
       if (!res.ok) throw new Error('预览加载失败')
       const text = await res.text()
       markdownHtml.value = renderMarkdown(text)
+      await nextTick()
+      highlightMarkdownMatch()
     }
   } catch { previewVisible.value = false; ElMessage.error('预览失败') }
   finally { previewLoading.value = false }
+}
+
+function closePreviewDialog() {
+  previewMatch.value = null
+  previewSummaryOpen.value = false
+  textPreviewContent.value = ''
+  textPreviewFallback.value = false
+  previewHitCount.value = 0
+  previewHitIndex.value = 0
+}
+
+async function loadAISummary(fileId) {
+  if (!fileId) return null
+  try {
+    const data = await getAIFileSummary(fileId)
+    aiSummaryCache.value = { ...aiSummaryCache.value, [fileId]: data }
+    aiSummaryErrorMap.value = { ...aiSummaryErrorMap.value, [fileId]: '' }
+    return data
+  } catch (error) {
+    if (error?.message === '该文件尚未生成 AI 摘要') {
+      aiSummaryCache.value = { ...aiSummaryCache.value, [fileId]: null }
+    }
+    return null
+  }
+}
+
+async function generateAISummary(fileId, force = false) {
+  if (!fileId || aiSummaryLoadingMap.value[fileId]) return
+  aiSummaryLoadingMap.value = { ...aiSummaryLoadingMap.value, [fileId]: true }
+  aiSummaryErrorMap.value = { ...aiSummaryErrorMap.value, [fileId]: '' }
+  try {
+    const data = await generateAIFileSummary(fileId, { force })
+    aiSummaryCache.value = { ...aiSummaryCache.value, [fileId]: data }
+  } catch (error) {
+    aiSummaryErrorMap.value = {
+      ...aiSummaryErrorMap.value,
+      [fileId]: error?.message || 'AI 摘要生成失败，请稍后重试。'
+    }
+  } finally {
+    aiSummaryLoadingMap.value = { ...aiSummaryLoadingMap.value, [fileId]: false }
+  }
+}
+
+async function togglePreviewSummary() {
+  const fileId = previewData.value?.id
+  if (!fileId) return
+  previewSummaryOpen.value = !previewSummaryOpen.value
+  if (!previewSummaryOpen.value) return
+  if (aiSummaryCache.value[fileId]) return
+  const existing = await loadAISummary(fileId)
+  if (!existing && previewSummaryOpen.value && previewData.value?.id === fileId) {
+    await generateAISummary(fileId, false)
+  }
+}
+
+async function adoptSuggestedRename(fileId, suggestedName) {
+  const targetName = String(suggestedName || '').trim()
+  if (!fileId || !targetName || aiRenamingMap.value[fileId]) return
+  aiRenamingMap.value = { ...aiRenamingMap.value, [fileId]: true }
+  try {
+    await renameFile(fileId, targetName)
+    fileList.value = fileList.value.map(item => (item.id === fileId ? { ...item, name: targetName } : item))
+    aiResults.value = aiResults.value.map(item => (item.fileId === fileId ? { ...item, fileName: targetName } : item))
+    fallbackAIResults.value = fallbackAIResults.value.map(item => (item.fileId === fileId ? { ...item, fileName: targetName } : item))
+    if (previewData.value?.id === fileId) {
+      previewData.value = { ...previewData.value, name: targetName }
+    }
+    if (previewMatch.value && previewData.value?.id === fileId) {
+      previewMatch.value = { ...previewMatch.value, fileName: targetName }
+    }
+    ElMessage.success(`已采纳建议，重命名为「${targetName}」`)
+    if (!aiSearchActive.value) {
+      await loadFiles()
+    }
+  } catch (error) {
+    ElMessage.error(error?.message || '重命名失败')
+  } finally {
+    const nextMap = { ...aiRenamingMap.value }
+    delete nextMap[fileId]
+    aiRenamingMap.value = nextMap
+  }
+}
+
+function unwrapPreviewMarks(container) {
+  if (!container) return
+  container.querySelectorAll('mark.ai-preview-mark').forEach(mark => {
+    const parent = mark.parentNode
+    if (!parent) return
+    parent.replaceChild(document.createTextNode(mark.textContent || ''), mark)
+    parent.normalize()
+  })
+}
+
+function wrapTextNodesWithMarks(container, tokens) {
+  if (!container || !tokens.length || typeof document === 'undefined' || typeof NodeFilter === 'undefined') return []
+  const lowered = tokens.map(t => String(t || '').toLowerCase()).filter(Boolean)
+  if (!lowered.length) return []
+
+  const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT)
+  const textNodes = []
+  let node
+  while ((node = walker.nextNode())) {
+    const tag = node.parentElement?.tagName
+    if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'MARK') continue
+    if (node.nodeValue && node.nodeValue.trim()) textNodes.push(node)
+  }
+
+  const marks = []
+  for (const textNode of textNodes) {
+    const source = textNode.nodeValue || ''
+    const lowerSource = source.toLowerCase()
+    const ranges = []
+    for (const tok of lowered) {
+      let pos = 0
+      while (pos < lowerSource.length) {
+        const found = lowerSource.indexOf(tok, pos)
+        if (found < 0) break
+        ranges.push([found, found + tok.length])
+        pos = found + tok.length
+      }
+    }
+    if (!ranges.length) continue
+    ranges.sort((a, b) => a[0] - b[0] || b[1] - a[1])
+    const merged = []
+    for (const [s, e] of ranges) {
+      if (!merged.length || s > merged[merged.length - 1][1]) {
+        merged.push([s, e])
+      } else if (e > merged[merged.length - 1][1]) {
+        merged[merged.length - 1][1] = e
+      }
+    }
+    const frag = document.createDocumentFragment()
+    let cursor = 0
+    for (const [s, e] of merged) {
+      if (s > cursor) frag.appendChild(document.createTextNode(source.slice(cursor, s)))
+      const mark = document.createElement('mark')
+      mark.className = 'ai-preview-mark'
+      mark.textContent = source.slice(s, e)
+      frag.appendChild(mark)
+      marks.push(mark)
+      cursor = e
+    }
+    if (cursor < source.length) frag.appendChild(document.createTextNode(source.slice(cursor)))
+    textNode.parentNode?.replaceChild(frag, textNode)
+  }
+  return marks
+}
+
+function getPreviewHitElements(container) {
+  if (!container) return []
+  const marks = Array.from(container.querySelectorAll('mark.ai-preview-mark'))
+  if (marks.length) return marks
+  return Array.from(container.querySelectorAll('.ai-preview-highlight'))
+}
+
+function focusPreviewHit(container, hits, idx) {
+  if (!container || !hits.length) {
+    previewHitCount.value = 0
+    previewHitIndex.value = 0
+    return
+  }
+  const safeIdx = ((idx % hits.length) + hits.length) % hits.length
+  hits.forEach((el, i) => el.classList.toggle('is-active', i === safeIdx))
+  previewHitCount.value = hits.length
+  previewHitIndex.value = safeIdx
+  hits[safeIdx].scrollIntoView({ behavior: 'smooth', block: 'center' })
+}
+
+function syncTextPreviewHits() {
+  const container = textPreviewRef.value
+  const res = highlightedTextResult.value
+  if (!container || !res.hitCount) {
+    previewHitCount.value = 0
+    previewHitIndex.value = 0
+    return
+  }
+  const hits = Array.from(container.querySelectorAll('mark.ai-preview-mark'))
+  focusPreviewHit(container, hits, res.initialHitIndex || 0)
+}
+
+function onPdfHitsChange({ total, current }) {
+  previewHitCount.value = Number(total || 0)
+  previewHitIndex.value = Number(current || 0)
+}
+
+function navigatePreviewHit(delta) {
+  if (previewData.value?.preview_type === 'pdf') {
+    if (delta > 0) pdfViewerRef.value?.nextHit()
+    else pdfViewerRef.value?.prevHit()
+    return
+  }
+  const container = previewData.value?.preview_type === 'text' ? textPreviewRef.value : markdownPreviewRef.value
+  const hits = getPreviewHitElements(container)
+  if (!hits.length) return
+  focusPreviewHit(container, hits, previewHitIndex.value + delta)
+}
+
+function highlightMarkdownMatch() {
+  const container = markdownPreviewRef.value
+  const match = previewMatch.value
+  if (!container || !match) {
+    previewHitCount.value = 0
+    previewHitIndex.value = 0
+    return
+  }
+  unwrapPreviewMarks(container)
+  container.querySelectorAll('.ai-preview-highlight').forEach(el => el.classList.remove('ai-preview-highlight'))
+
+  const normalize = value => String(value || '').replace(/\s+/g, ' ').trim().toLowerCase()
+  const headingNeedle = normalize(match.heading)
+  let target = null
+  if (headingNeedle) {
+    const headings = Array.from(container.querySelectorAll('h1, h2, h3, h4, h5, h6'))
+    target = headings.find(el => {
+      const text = normalize(el.textContent)
+      return text === headingNeedle || text.includes(headingNeedle)
+    }) || null
+  }
+  if (!target && match.text) {
+    const probe = normalize(match.text).slice(0, 24)
+    if (probe.length >= 4) {
+      const blocks = Array.from(container.querySelectorAll('p, li, blockquote, pre, td, h1, h2, h3, h4, h5, h6'))
+      target = blocks.find(el => normalize(el.textContent).includes(probe)) || null
+    }
+  }
+  if (target) {
+    target.classList.add('ai-preview-highlight')
+  }
+
+  let marks = wrapTextNodesWithMarks(container, extractHighlightTokens(match.query || ''))
+  if (!marks.length && match.text) {
+    marks = wrapTextNodesWithMarks(container, extractMatchProbes(match.text))
+    if (!marks.length) {
+      marks = wrapTextNodesWithMarks(container, extractHighlightTokens(match.text))
+    }
+  }
+
+  const hits = marks.length ? marks : (target ? [target] : [])
+  if (!hits.length) {
+    previewHitCount.value = 0
+    previewHitIndex.value = 0
+    return
+  }
+  let initialIdx = 0
+  if (target && marks.length) {
+    const insideIdx = marks.findIndex(mark => target.contains(mark))
+    if (insideIdx >= 0) {
+      initialIdx = insideIdx
+    } else {
+      const afterIdx = marks.findIndex(mark => Boolean(target.compareDocumentPosition(mark) & Node.DOCUMENT_POSITION_FOLLOWING))
+      if (afterIdx >= 0) initialIdx = afterIdx
+    }
+  }
+  focusPreviewHit(container, hits, initialIdx)
 }
 
 async function navImage(dir) {
@@ -891,16 +1504,23 @@ async function performAISearch(kw) {
   if (!query) return
   const requestId = ++aiSearchRequestId
   ++listRequestId
+  ++fallbackAIRequestId
   searchKeyword.value = query
   isSearching.value = true
   aiSearchActive.value = true
   aiSearchLoading.value = true
   aiSearchError.value = ''
   aiResults.value = []
+  expandedAIResults.value = {}
+  aiCardSummaryOpen.value = {}
+  fallbackAIResults.value = []
   selectedIds.value = []
   currentPage.value = 1
+  const selectedType = AI_TYPE_FILTER_OPTIONS.find(opt => opt.value === aiTypeFilter.value)
+  const extensions = selectedType ? selectedType.extensions : []
+  const folderId = (aiFolderScope.value === 'current' && isInFolder.value) ? currentParentId.value : ''
   try {
-    const res = await semanticSearch({ query, limit: 20 })
+    const res = await semanticSearch({ query, limit: 20, extensions, folderId })
     if (requestId !== aiSearchRequestId) return
     aiResults.value = Array.isArray(res?.items) ? res.items : []
   } catch (error) {
@@ -910,6 +1530,90 @@ async function performAISearch(kw) {
       : (error?.message || '请稍后重试，或切换回文件名搜索。')
   } finally {
     if (requestId === aiSearchRequestId) aiSearchLoading.value = false
+  }
+}
+function selectAITypeFilter(val) {
+  if (aiTypeFilter.value === val) return
+  aiTypeFilter.value = val
+  if (aiSearchActive.value && searchKeyword.value) performAISearch(searchKeyword.value)
+}
+function selectAIFolderScope(val) {
+  if (val === 'current' && !isInFolder.value) return
+  if (aiFolderScope.value === val) return
+  aiFolderScope.value = val
+  if (aiSearchActive.value && searchKeyword.value) performAISearch(searchKeyword.value)
+}
+function resetAIFilters() {
+  aiTypeFilter.value = 'all'
+  aiFolderScope.value = 'all'
+  if (aiSearchActive.value && searchKeyword.value) performAISearch(searchKeyword.value)
+}
+function toggleResultExpanded(fileId) {
+  expandedAIResults.value = {
+    ...expandedAIResults.value,
+    [fileId]: !expandedAIResults.value[fileId]
+  }
+}
+async function toggleCardSummary(fileId) {
+  if (!fileId) return
+  const next = !aiCardSummaryOpen.value[fileId]
+  aiCardSummaryOpen.value = { ...aiCardSummaryOpen.value, [fileId]: next }
+  if (!next || aiSummaryCache.value[fileId]) return
+  const existing = await loadAISummary(fileId)
+  if (!existing && aiCardSummaryOpen.value[fileId]) {
+    await generateAISummary(fileId, false)
+  }
+}
+async function openFileAISummary(item) {
+  if (!item?.id || !isFileAIEligible(item)) return
+  selectedIds.value = [item.id]
+  await nextTick()
+  if (aiSummaryCache.value[item.id]) return
+  const existing = await loadAISummary(item.id)
+  if (existing) return
+  try {
+    const status = await getAIIndexStatus(item.id)
+    if (status?.status === 'ready') {
+      await generateAISummary(item.id, false)
+    } else {
+      ElMessage.info('请等待或先为该文件建立 AI 索引后再生成摘要')
+    }
+  } catch {
+    ElMessage.info('请先在右侧详情面板为该文件建立 AI 索引')
+  }
+}
+function fileExtensionBadge(fileName) {
+  const ext = String(fileName || '').split('.').pop().toUpperCase()
+  return ['TXT', 'MD', 'MARKDOWN', 'PDF', 'DOCX'].includes(ext) ? (ext === 'MARKDOWN' ? 'MD' : ext) : ''
+}
+function scoreBadgeClass(score) {
+  const value = Number(score)
+  if (!Number.isFinite(value)) return 'is-low'
+  if (value >= 0.72) return 'is-high'
+  if (value >= 0.55) return 'is-medium'
+  return 'is-low'
+}
+async function handleBackfillMissing() {
+  if (aiBackfilling.value) return
+  aiBackfilling.value = true
+  try {
+    const summary = await reindexMissingAIFiles()
+    const queued = Number(summary?.queued || 0)
+    const inProgress = Number(summary?.inProgress || 0)
+    const alreadyReady = Number(summary?.alreadyReady || 0)
+    if (queued > 0) {
+      ElMessage.success(`已提交 ${queued} 个历史文档的 AI 索引任务，稍后可重新搜索`)
+    } else if (inProgress > 0) {
+      ElMessage.info(`已有 ${inProgress} 个文档正在建立索引`)
+    } else if (alreadyReady > 0) {
+      ElMessage.success('可索引的历史文档均已建立 AI 索引')
+    } else {
+      ElMessage.info('没有需要补充建立索引的历史文档')
+    }
+  } catch (error) {
+    ElMessage.error(error?.message || '历史文档索引同步失败')
+  } finally {
+    aiBackfilling.value = false
   }
 }
 function switchSearchMode(mode) {
@@ -927,6 +1631,7 @@ function exitSearch() {
 function clearSearch() {
   ++listRequestId
   ++aiSearchRequestId
+  ++fallbackAIRequestId
   clearTimeout(searchTimer)
   searchKeyword.value = ''
   isSearching.value = false
@@ -934,6 +1639,11 @@ function clearSearch() {
   aiSearchLoading.value = false
   aiSearchError.value = ''
   aiResults.value = []
+  expandedAIResults.value = {}
+  aiCardSummaryOpen.value = {}
+  fallbackAIResults.value = []
+  aiTypeFilter.value = 'all'
+  aiFolderScope.value = 'all'
   currentPage.value = 1
 }
 function formatAIScore(score) {
@@ -941,14 +1651,22 @@ function formatAIScore(score) {
   if (!Number.isFinite(value)) return '-'
   return `${Math.round(Math.max(0, Math.min(1, value)) * 100)}%`
 }
-function openAIResult(result) {
+function openAIResult(result, snippet = null) {
   if (!result?.fileId) return
-  handlePreview({ id: result.fileId, name: result.fileName || '文件', is_dir: false })
+  previewMatch.value = {
+    fileName: result.fileName || '文件',
+    query: searchKeyword.value || '',
+    heading: snippet?.heading ?? result.heading ?? '',
+    page: Number(snippet?.page ?? result.page ?? 0),
+    text: snippet?.text ?? result.text ?? ''
+  }
+  handlePreview({ id: result.fileId, name: result.fileName || '文件', is_dir: false }, undefined, { preserveMatch: true })
 }
 function resetAIIndexState() {
   ++aiIndexRequestId
   clearTimeout(aiIndexPollTimer)
   aiIndexStatus.value = 'idle'
+  aiIndexErrorCode.value = ''
   aiIndexUpdatedAt.value = ''
   aiIndexRetryable.value = false
   aiIndexReindexing.value = false
@@ -969,12 +1687,17 @@ async function loadSelectedFileAIIndex(fileId, polling = false) {
     const data = await getAIIndexStatus(fileId)
     if (requestId !== aiIndexRequestId || selectedFile.value?.id !== fileId) return
     aiIndexStatus.value = data?.status || 'missing'
+    aiIndexErrorCode.value = data?.errorCode || ''
     aiIndexUpdatedAt.value = data?.updatedAt || ''
     aiIndexRetryable.value = !!data?.retryable
+    if (aiIndexStatus.value === 'ready' && aiSummaryCache.value[fileId] === undefined) {
+      loadAISummary(fileId)
+    }
     scheduleAIIndexPoll(fileId, requestId)
   } catch (error) {
     if (requestId !== aiIndexRequestId || selectedFile.value?.id !== fileId) return
     aiIndexStatus.value = error?.message === '该文件尚未建立 AI 索引' ? 'missing' : 'unavailable'
+    aiIndexErrorCode.value = ''
     aiIndexRetryable.value = aiIndexStatus.value === 'missing'
   }
 }
@@ -989,6 +1712,9 @@ async function handleAIReindex() {
     if (requestId !== aiIndexRequestId || selectedFile.value?.id !== fileId) return
     aiIndexStatus.value = data?.status || 'pending'
     aiIndexRetryable.value = false
+    const nextCache = { ...aiSummaryCache.value }
+    delete nextCache[fileId]
+    aiSummaryCache.value = nextCache
     ElMessage.success('AI 索引任务已提交')
     scheduleAIIndexPoll(fileId, requestId)
   } catch (error) {
@@ -1038,6 +1764,12 @@ watch(viewMode, val => { localStorage.setItem('driveViewMode', val) })
 
 // 同步当前文件夹到 store，Header 上传按钮使用
 watch(currentParentId, val => { store.commit('file/setCurrentParentId', val) })
+
+watch(isInFolder, inFolder => {
+  if (!inFolder && aiFolderScope.value === 'current') {
+    aiFolderScope.value = 'all'
+  }
+})
 
 watch(() => store.state.file.needRefresh, val => {
   if (val) { refreshCurrentView(); store.commit('file/setNeedRefresh', false) }
@@ -1120,38 +1852,130 @@ watch(() => selectedFile.value?.id, fileId => {
   font-size: 13px; color: var(--cb-primary); font-weight: 600;
   border-bottom: 1px solid var(--cb-primary-soft);
 }
-.drive-search-copy, .drive-search-actions { display: flex; align-items: center; gap: 10px; }
+.drive-search-banner.is-ai {
+  background: var(--cb-surface);
+  border-bottom: 1px solid var(--cb-border-light);
+  color: var(--cb-text);
+}
+.drive-search-copy, .drive-search-actions { display: flex; align-items: center; gap: 8px; }
 .drive-search-copy { min-width: 0; }
-.drive-search-copy > span:not(.drive-search-count) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.drive-search-count { color: var(--cb-text-muted); font-weight: 500; white-space: nowrap; }
-.drive-search-actions { flex-shrink: 0; }
+.drive-search-copy > span:not(.drive-search-count):not(.drive-search-scope) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.drive-search-count { color: var(--cb-primary); font-weight: 600; white-space: nowrap; }
+.drive-search-scope { color: var(--cb-text-muted); font-size: 12px; font-weight: 500; white-space: nowrap; }
+.drive-search-actions { flex-shrink: 0; flex-wrap: wrap; }
 
 /* ── AI semantic search ── */
 .ai-search-results { width: 100%; }
-.ai-search-note, .ai-search-error {
-  display: flex; align-items: center; justify-content: space-between; gap: 18px;
-  margin-bottom: 14px; padding: 14px 16px;
-  border: 1px solid var(--cb-border); border-radius: 10px;
-  background: var(--cb-surface);
+.ai-filter-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 14px;
 }
-.ai-search-note strong, .ai-search-error strong { color: var(--cb-text); font-size: 13px; }
-.ai-search-note p, .ai-search-error p { margin: 3px 0 0; color: var(--cb-text-muted); font-size: 12px; line-height: 1.5; }
-.ai-search-error { justify-content: flex-start; border-color: var(--el-color-warning-light-5); background: var(--el-color-warning-light-9); color: var(--el-color-warning); }
+.ai-filter-group {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ai-filter-pill {
+  padding: 5px 12px;
+  border: 1px solid var(--cb-border);
+  border-radius: 999px;
+  background: var(--cb-surface);
+  color: var(--cb-text-secondary);
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: all var(--cb-transition-fast);
+}
+.ai-filter-pill:hover:not(:disabled) {
+  border-color: var(--cb-primary-soft);
+  color: var(--cb-primary);
+}
+.ai-filter-pill.is-active {
+  border-color: var(--cb-primary);
+  background: var(--cb-primary-light);
+  color: var(--cb-primary);
+  font-weight: 650;
+}
+.ai-filter-pill:disabled {
+  opacity: .5;
+  cursor: not-allowed;
+}
+.ai-empty-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ai-search-error {
+  display: flex; align-items: center; justify-content: flex-start; gap: 18px;
+  margin-bottom: 14px; padding: 14px 16px;
+  border: 1px solid var(--el-color-warning-light-5); border-radius: 10px;
+  background: var(--el-color-warning-light-9); color: var(--el-color-warning);
+}
+.ai-search-error strong { color: var(--cb-text); font-size: 13px; }
+.ai-search-error p { margin: 3px 0 0; color: var(--cb-text-muted); font-size: 12px; line-height: 1.5; }
 .ai-search-error > div { flex: 1; }
+.ai-empty-wrap { display: flex; flex-direction: column; align-items: center; gap: 10px; }
 .ai-result-list { display: grid; gap: 10px; }
 .ai-result-card {
-  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 14px;
-  padding: 16px; border: 1px solid var(--cb-border); border-radius: 12px;
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; gap: 14px;
+  padding: 15px 18px; border: 1px solid var(--cb-border); border-radius: 12px;
   background: var(--cb-surface); cursor: default; transition: all var(--cb-transition-fast);
 }
 .ai-result-card:hover { border-color: var(--cb-border-strong); box-shadow: var(--cb-shadow-xs); transform: translateY(-1px); }
-.ai-result-icon { width: 42px; height: 42px; display: grid; place-items: center; border-radius: 9px; background: var(--cb-bg-alt); }
+.ai-result-icon { width: 40px; height: 40px; display: grid; place-items: center; border-radius: 9px; background: var(--cb-bg-alt); }
 .ai-result-content { min-width: 0; }
-.ai-result-title-row { display: flex; align-items: center; gap: 10px; }
-.ai-result-title-row strong { overflow: hidden; color: var(--cb-text); font-size: 14px; text-overflow: ellipsis; white-space: nowrap; }
-.ai-result-score { flex-shrink: 0; padding: 2px 7px; border-radius: 999px; background: var(--cb-primary-light); color: var(--cb-primary); font-size: 11px; font-weight: 650; }
-.ai-result-location { display: flex; gap: 8px; margin-top: 5px; color: var(--cb-text-muted); font-size: 11px; }
-.ai-result-snippet { margin: 7px 0 0; color: var(--cb-text-secondary); font-size: 13px; line-height: 1.65; white-space: pre-wrap; word-break: break-word; }
+.ai-result-title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ai-result-title-row strong { overflow: hidden; color: var(--cb-text); font-size: 14px; text-overflow: ellipsis; white-space: nowrap; max-width: 440px; }
+.ai-result-ext {
+  padding: 1px 6px; border-radius: 4px; background: var(--cb-bg-alt);
+  border: 1px solid var(--cb-border-light); color: var(--cb-text-muted); font-size: 10px; font-weight: 700;
+}
+.ai-result-score { flex-shrink: 0; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 650; }
+.ai-result-score.is-high { background: var(--el-color-success-light-9); color: var(--el-color-success); }
+.ai-result-score.is-medium { background: var(--cb-primary-light); color: var(--cb-primary); }
+.ai-result-score.is-low { background: var(--cb-bg-alt); color: var(--cb-text-muted); }
+.ai-result-loc-pill {
+  padding: 1px 7px; border-radius: 999px; background: var(--cb-bg-alt);
+  color: var(--cb-text-muted); font-size: 11px; font-weight: 500;
+}
+.ai-result-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.ai-result-actions .el-button + .el-button { margin-left: 0; }
+.ai-result-snippet {
+  margin: 7px 0 0; color: var(--cb-text-secondary); font-size: 13px; line-height: 1.65;
+  word-break: break-word;
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
+}
+.ai-result-snippet :deep(.ai-hl), .ai-submatch-text :deep(.ai-hl) {
+  background: rgba(250, 204, 21, .32); color: inherit; padding: 0 2px; border-radius: 3px; font-weight: 600;
+}
+.ai-card-summary {
+  margin-top: 10px; padding: 10px 12px; border: 1px solid var(--cb-border-light);
+  border-radius: 9px; background: var(--cb-bg-alt);
+}
+.ai-card-summary-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ai-card-summary-head strong { font-size: 12px; color: var(--cb-text); }
+.ai-result-subwrap { margin-top: 8px; }
+.ai-result-expand-link {
+  border: 0; padding: 0; background: transparent; color: var(--cb-text-muted);
+  font-size: 12px; font-weight: 500; cursor: pointer;
+}
+.ai-result-expand-link:hover { color: var(--cb-primary); }
+.ai-result-submatches { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--cb-border-light); display: grid; gap: 6px; }
+.ai-submatch-item { padding: 8px 10px; border-radius: 8px; background: var(--cb-bg-alt); }
+.ai-submatch-meta { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--cb-text-muted); margin-bottom: 4px; }
+.ai-submatch-text {
+  margin: 0; font-size: 12px; color: var(--cb-text-secondary); line-height: 1.55; word-break: break-word;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.ai-fallback-panel { margin-top: 18px; padding: 16px; border: 1px solid var(--cb-border); border-radius: 12px; background: var(--cb-surface); }
+.ai-fallback-head { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-bottom: 12px; }
+.ai-fallback-head strong { font-size: 13px; color: var(--cb-text); }
+.ai-fallback-head p { margin: 3px 0 0; font-size: 12px; color: var(--cb-text-muted); }
 
 /* ── Files ── */
 .drive-workspace { flex: 1; min-height: 0; display: flex; overflow: hidden; }
@@ -1204,6 +2028,65 @@ watch(() => selectedFile.value?.id, fileId => {
 .details-ai-status.is-pending, .details-ai-status.is-parsing, .details-ai-status.is-indexing { background: var(--cb-primary-light); color: var(--cb-primary); }
 .details-ai p { margin: 8px 0; color: var(--cb-text-secondary); font-size: 12px; line-height: 1.55; }
 .details-ai-time { margin-bottom: 8px; color: var(--cb-text-muted); font-size: 11px; }
+.details-ai-summary { margin-top: 12px; padding: 13px 14px; border: 1px solid var(--cb-border-light); border-radius: 10px; background: var(--cb-bg-alt); }
+.details-ai-summary-state { margin-top: 8px; color: var(--cb-text-muted); font-size: 12px; }
+.details-ai-summary-empty p, .details-ai-summary-error p { margin: 8px 0; color: var(--cb-text-secondary); font-size: 12px; line-height: 1.55; }
+.details-ai-overview { margin: 8px 0 6px; color: var(--cb-text); font-size: 12.5px; font-weight: 500; line-height: 1.6; }
+.details-ai-points { margin: 0 0 8px; padding-left: 16px; color: var(--cb-text-secondary); font-size: 12px; line-height: 1.6; }
+.details-ai-points li + li { margin-top: 4px; }
+.ai-summary-tags {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.ai-summary-meta-label {
+  color: var(--cb-text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+.ai-tag-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--cb-primary-light);
+  color: var(--cb-primary);
+  font-size: 11px;
+  font-weight: 600;
+}
+.ai-rename-suggest {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 7px 10px;
+  border: 1px dashed var(--cb-border);
+  border-radius: 8px;
+  background: var(--cb-surface);
+}
+.ai-rename-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--cb-text);
+  font-size: 12px;
+  font-weight: 600;
+}
+.ai-rename-adopted {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--el-color-success-light-9);
+  color: var(--el-color-success);
+  font-size: 11px;
+  font-weight: 600;
+}
+.preview-summary-bar { margin-bottom: 12px; }
+.preview-summary-bar-head { display: flex; align-items: center; gap: 10px; }
+.preview-summary-card { margin-top: 8px; padding: 12px 14px; border: 1px solid var(--cb-border-light); border-radius: 10px; background: var(--cb-bg-alt); }
 .details-meta { margin: 18px 0 0; }
 .details-meta > div { display: grid; grid-template-columns: 74px minmax(0, 1fr); gap: 12px; padding: 8px 0; }
 .details-meta dt { color: var(--cb-text-muted); font-size: 12px; }
@@ -1349,6 +2232,67 @@ watch(() => selectedFile.value?.id, fileId => {
 
 /* ── Previews ── */
 .preview-body { min-height: 280px; }
+.preview-match-banner {
+  position: relative;
+  margin-bottom: 12px;
+  padding: 10px 36px 10px 14px;
+  border: 1px solid var(--cb-primary-soft);
+  border-radius: 10px;
+  background: var(--cb-primary-light);
+}
+.preview-match-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 12px; color: var(--cb-primary); margin-bottom: 4px; }
+.preview-match-meta strong { font-weight: 700; }
+.preview-match-nav { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
+.preview-match-nav span { font-size: 11px; font-weight: 600; color: var(--cb-primary); }
+.preview-match-text {
+  margin: 0;
+  font-size: 12px;
+  color: var(--cb-text-secondary);
+  line-height: 1.5;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.preview-match-close {
+  position: absolute; top: 8px; right: 8px;
+  width: 24px; height: 24px; border: 0; border-radius: 6px;
+  background: transparent; color: var(--cb-text-muted); cursor: pointer;
+  display: grid; place-items: center;
+}
+.preview-match-close:hover { background: rgba(47, 107, 255, .12); color: var(--cb-text); }
+.preview-markdown :deep(.ai-preview-highlight) {
+  background: rgba(250, 204, 21, .22);
+  border-radius: 6px;
+  padding: 2px 6px;
+  outline: 2px solid rgba(234, 179, 8, .38);
+}
+.preview-text {
+  max-height: 520px;
+  overflow: auto;
+  padding: 20px 24px;
+  border: 1px solid var(--cb-border-light);
+  border-radius: var(--cb-radius);
+  background: var(--cb-surface);
+  color: var(--cb-text);
+  font-size: 13px;
+  line-height: 1.7;
+  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.preview-text :deep(mark.ai-preview-mark),
+.preview-markdown :deep(mark.ai-preview-mark) {
+  background: rgba(250, 204, 21, .38);
+  color: inherit;
+  padding: 0 2px;
+  border-radius: 3px;
+}
+.preview-text :deep(mark.ai-preview-mark.is-active),
+.preview-markdown :deep(mark.ai-preview-mark.is-active) {
+  background: rgba(249, 115, 22, .38);
+  outline: 2px solid rgba(234, 88, 12, .75);
+}
 .preview-img-wrap { position: relative; display: flex; align-items: center; justify-content: center; }
 .preview-img { width: 100%; max-height: 520px; object-fit: contain; display: block; }
 .preview-nav {
@@ -1458,9 +2402,9 @@ watch(() => selectedFile.value?.id, fileId => {
   .drive-search-banner { align-items: flex-start; flex-direction: column; padding: 10px 16px; }
   .drive-search-actions { width: 100%; flex-wrap: wrap; }
   .drive-files { padding: 16px; }
-  .ai-search-note, .ai-search-error { align-items: flex-start; }
+  .ai-search-error { align-items: flex-start; }
   .ai-result-card { grid-template-columns: auto minmax(0, 1fr); }
-  .ai-result-card > .el-button { grid-column: 2; justify-self: start; }
-  .ai-result-title-row { align-items: flex-start; flex-direction: column; gap: 5px; }
+  .ai-result-actions { grid-column: 2; justify-self: start; }
+  .ai-result-title-row { align-items: flex-start; gap: 5px; }
 }
 </style>

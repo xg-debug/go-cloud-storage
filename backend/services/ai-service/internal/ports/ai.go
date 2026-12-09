@@ -9,8 +9,15 @@ import (
 )
 
 var (
-	ErrNoIndexWork  = errors.New("no AI indexing work available")
-	ErrFileNotFound = errors.New("file not found")
+	ErrNoIndexWork       = errors.New("no AI indexing work available")
+	ErrIndexBusy         = errors.New("AI document is currently being processed")
+	ErrDocumentNotFound  = errors.New("AI document not found")
+	ErrSummaryNotFound   = errors.New("AI document summary not found")
+	ErrFileNotFound      = errors.New("file not found")
+	ErrParserUnavailable = errors.New("parser unavailable for document type")
+	ErrDocumentTooLarge  = errors.New("document exceeds parser size limit")
+	ErrInvalidDocument   = errors.New("document is invalid or unreadable")
+	ErrEmptyDocument     = errors.New("document contains no indexable text")
 )
 
 type ParsedDocument struct {
@@ -30,19 +37,34 @@ type Embedder interface {
 type SearchFilter struct {
 	UserID      int
 	FileID      string
+	FileIDs     []string
 	FileVersion int64
 	MIMETypes   []string
 }
 
+type SearchSnippet struct {
+	Score   float32
+	Page    int
+	Heading string
+	Text    string
+	Index   int
+}
+
 type SearchResult struct {
-	Chunk domain.Chunk
-	Score float32
+	Chunk      domain.Chunk
+	Score      float32
+	MatchCount int
+	Matches    []SearchSnippet
 }
 
 type VectorStore interface {
 	Upsert(ctx context.Context, chunks []domain.Chunk, vectors [][]float32) error
 	Search(ctx context.Context, vector []float32, filter SearchFilter, limit int) ([]SearchResult, error)
 	DeleteFileVersion(ctx context.Context, userID int, fileID string, fileVersion int64) error
+}
+
+type GroupedVectorStore interface {
+	SearchGrouped(ctx context.Context, vector []float32, filter SearchFilter, limit, groupSize int) ([]SearchResult, error)
 }
 
 type DocumentRepository interface {
@@ -64,4 +86,12 @@ type GenerationEvent struct {
 
 type ChatModel interface {
 	Stream(ctx context.Context, request GenerationRequest) (<-chan GenerationEvent, error)
+}
+
+type TextGenerator interface {
+	Generate(ctx context.Context, request GenerationRequest) (string, error)
+}
+
+type ChunkReader interface {
+	ListFileVersionChunks(ctx context.Context, userID int, fileID string, fileVersion int64, limit int) ([]domain.Chunk, error)
 }
