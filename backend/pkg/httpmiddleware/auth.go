@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 
@@ -8,6 +9,25 @@ import (
 
 	"go-cloud-storage/backend/pkg/utils"
 )
+
+// AccessToken extracts the bearer access token from Authorization header, query param (for SSE), or cookie.
+func AccessToken(r *http.Request) (string, error) {
+	if value := r.Header.Get("Authorization"); value != "" {
+		parts := strings.SplitN(value, " ", 2)
+		if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") || parts[1] == "" {
+			return "", errors.New("invalid authorization")
+		}
+		return parts[1], nil
+	}
+	if value := r.URL.Query().Get("token"); value != "" {
+		return value, nil
+	}
+	cookie, err := r.Cookie("access_token")
+	if err != nil {
+		return "", err
+	}
+	return cookie.Value, nil
+}
 
 func JWTAuthMiddleware(validateSession func(int, string) error) gin.HandlerFunc {
 	return func(c *gin.Context) {

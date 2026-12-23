@@ -1,10 +1,14 @@
 package middleware
 
 import (
+	"context"
+	"fmt"
 	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
+
+	cache "go-cloud-storage/backend/pkg/platform/cache"
 )
 
 type visitor struct {
@@ -12,7 +16,7 @@ type visitor struct {
 	tokens   int
 }
 
-// RateLimiter 简单的基于用户ID的令牌桶限流器
+// RateLimiter 基于用户ID的限流器：优先使用 Redis Lua 原子脚本（多实例一致），不可用时降级为进程内存令牌桶。
 type RateLimiter struct {
 	mu       sync.Mutex
 	visitors map[int]*visitor
@@ -41,6 +45,23 @@ func InitRateLimiter(rate, burst int) {
 }
 
 func (rl *RateLimiter) allow(userId int) bool {
+	if rdb := cache.GetClient(); rdb != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		limit := rl.burst
+		if limit < rl.rate {
+			limit = rl.rate
+		}
+		key := fmt.Sprintf("rl:user:%d", userId)
+		n, err := fixedWindowIncrScript.Run(ctx, rdb, []string{key}, int64(1000)).Int64()
+		cancel()
+		if err == nil {
+			return n <= int64(limit)
+		}
+	}
+	return rl.allowMemory(userId)
+}
+
+func (rl *RateLimiter) allowMemory(userId int) bool {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 
@@ -67,7 +88,6 @@ func (rl *RateLimiter) allow(userId int) bool {
 		return true
 	}
 
-	// 尝试补充至少1个token（防止浮点精度问题）
 	if elapsed >= time.Second {
 		v.tokens = rl.rate - 1
 		v.lastSeen = now
@@ -98,7 +118,6 @@ func RateLimitMiddleware() gin.HandlerFunc {
 			return
 		}
 		userId := c.GetInt("userId")
-		// 未认证用户不限制（登录/注册已由业务逻辑控制）
 		if userId == 0 {
 			c.Next()
 			return

@@ -58,9 +58,7 @@ func topology(ch *amqp.Channel) error {
 		return err
 	}
 	for queue, keys := range map[string][]string{
-		"cloudbox.notification": {"file.uploaded.v1", "file.shared.v1"},
-		"cloudbox.share":        {"file.deleted.v1"},
-		"cloudbox.ai":           {"file.uploaded.v1", "file.deleted.v1", "file.restored.v1"},
+		"cloudbox.ai": {"file.uploaded.v1", "file.deleted.v1", "file.restored.v1"},
 	} {
 		if _, err := ch.QueueDeclare(queue, true, false, false, false, amqp.Table{"x-dead-letter-exchange": Exchange + ".dead"}); err != nil {
 			return err

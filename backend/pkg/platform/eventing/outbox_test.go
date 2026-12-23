@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	sqlmock "github.com/DATA-DOG/go-sqlmock"
 	"gorm.io/driver/mysql"
@@ -77,5 +78,23 @@ func TestInboxDuplicateSkipsMutationAndFailureRollsBackMarker(t *testing.T) {
 				t.Fatalf("called=%v err=%v", called, err)
 			}
 		})
+	}
+}
+
+func TestCleanupBatchDeletesOnlyOldDeliveredOutboxAndInbox(t *testing.T) {
+	db, mock := database(t)
+	cutoff := time.Now().Add(-7 * 24 * time.Hour)
+	mock.ExpectExec("DELETE FROM event_outbox WHERE delivered_at IS NOT NULL AND delivered_at < \\? LIMIT \\?").
+		WithArgs(cutoff, 200).
+		WillReturnResult(sqlmock.NewResult(0, 3))
+	mock.ExpectExec("DELETE FROM event_inbox WHERE created_at < \\? LIMIT \\?").
+		WithArgs(cutoff, 200).
+		WillReturnResult(sqlmock.NewResult(0, 5))
+	deleted, err := CleanupBatch(context.Background(), db, cutoff, 200)
+	if err != nil {
+		t.Fatalf("unexpected cleanup error: %v", err)
+	}
+	if deleted != 8 {
+		t.Fatalf("expected 8 deleted rows, got %d", deleted)
 	}
 }

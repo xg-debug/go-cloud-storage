@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -65,4 +66,50 @@ func Apply(db *gorm.DB, id string, fn func(*gorm.DB) error) error {
 		}
 		return fn(tx)
 	})
+}
+
+// CleanupBatch prunes old delivered Outbox rows and old Inbox rows in bounded batches.
+// Undelivered Outbox rows (delivered_at IS NULL) are never removed.
+func CleanupBatch(ctx context.Context, db *gorm.DB, cutoff time.Time, batchSize int) (int64, error) {
+	if db == nil {
+		return 0, nil
+	}
+	if batchSize <= 0 {
+		batchSize = 500
+	}
+	outboxRes := db.WithContext(ctx).
+		Exec("DELETE FROM event_outbox WHERE delivered_at IS NOT NULL AND delivered_at < ? LIMIT ?", cutoff, batchSize)
+	if outboxRes.Error != nil {
+		return outboxRes.RowsAffected, outboxRes.Error
+	}
+	inboxRes := db.WithContext(ctx).
+		Exec("DELETE FROM event_inbox WHERE created_at < ? LIMIT ?", cutoff, batchSize)
+	return outboxRes.RowsAffected + inboxRes.RowsAffected, inboxRes.Error
+}
+
+// RunCleanup periodically prunes delivered Outbox and processed Inbox rows older than retention.
+func RunCleanup(ctx context.Context, db *gorm.DB, retention, interval time.Duration) {
+	if db == nil {
+		return
+	}
+	if retention <= 0 {
+		retention = 7 * 24 * time.Hour
+	}
+	if interval <= 0 {
+		interval = time.Hour
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		if deleted, err := CleanupBatch(ctx, db, time.Now().Add(-retention), 500); err != nil && ctx.Err() == nil {
+			slog.Warn("outbox/inbox cleanup failed", "error", err)
+		} else if deleted > 0 {
+			slog.Info("pruned delivered outbox/inbox rows", "count", deleted)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
 }

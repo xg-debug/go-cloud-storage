@@ -9,24 +9,18 @@ import (
 	"github.com/spf13/viper"
 )
 
-type StorageServiceConfig struct {
-	URL   string `mapstructure:"url"`
-	Token string `mapstructure:"token"`
-}
-
 type Config struct {
-	StorageService StorageServiceConfig `mapstructure:"storageService"`
-	Server         ServerConfig         `yaml:"server"`
-	Database       DatabaseConfig       `yaml:"mysql"`
-	Redis          RedisConfig          `yaml:"redis"`
-	RabbitMQ       RabbitMQConfig       `yaml:"rabbitmq" mapstructure:"rabbitmq"`
-	QQ             QQConfig             `yaml:"qq"`
-	AliyunOss      AliyunOssConfig      `yaml:"aliyun"`
-	StorageType    string               `yaml:"storageType"`
-	JWT            JWTConfig            `yaml:"jwt"`
-	Minio          MinioConfig          `yaml:"minio"`
-	Security       SecurityConfig       `yaml:"security"`
-	SMTP           SMTPConfig           `yaml:"smtp"`
+	Server      ServerConfig   `yaml:"server"`
+	Database    DatabaseConfig `yaml:"mysql"`
+	Redis       RedisConfig    `yaml:"redis"`
+	RabbitMQ    RabbitMQConfig `yaml:"rabbitmq" mapstructure:"rabbitmq"`
+	QQ          QQConfig       `yaml:"qq"`
+	AliyunOss   AliyunOssConfig `yaml:"aliyun"`
+	StorageType string         `yaml:"storageType"`
+	JWT         JWTConfig      `yaml:"jwt"`
+	Minio       MinioConfig    `yaml:"minio"`
+	Security    SecurityConfig `yaml:"security"`
+	SMTP        SMTPConfig     `yaml:"smtp"`
 }
 
 type SecurityConfig struct {
@@ -137,15 +131,20 @@ func LoadConfig() (*Config, error) {
 	v.SetEnvPrefix("GCS") // GCS_DATABASE_PASSWORD 等
 	v.BindEnv("database.password", "GCS_DB_PASSWORD")
 	v.BindEnv("database.host", "GCS_DB_HOST")
+	v.BindEnv("database.port", "GCS_DB_PORT")
 	v.BindEnv("database.user", "GCS_DB_USER")
 	v.BindEnv("database.dbname", "GCS_DB_NAME")
 	v.BindEnv("server.port", "GCS_SERVER_PORT")
+	v.BindEnv("redis.host", "GCS_REDIS_HOST")
+	v.BindEnv("redis.port", "GCS_REDIS_PORT")
 	v.BindEnv("redis.db", "GCS_REDIS_DB")
 
 	v.BindEnv("server.trustedProxies", "GCS_TRUSTED_PROXIES")
-	v.BindEnv("storageService.url", "GCS_STORAGE_URL")
-	v.BindEnv("storageService.token", "GCS_STORAGE_TOKEN")
 	v.BindEnv("minio.publicEndpoint", "GCS_MINIO_PUBLIC_ENDPOINT")
+	v.BindEnv("minio.endpoint", "GCS_MINIO_ENDPOINT")
+	v.BindEnv("minio.bucket", "GCS_MINIO_BUCKET")
+	v.BindEnv("minio.region", "GCS_MINIO_REGION")
+	v.BindEnv("minio.useSSL", "GCS_MINIO_SSL")
 	v.BindEnv("redis.password", "GCS_REDIS_PASSWORD")
 	v.BindEnv("minio.accessKeyID", "GCS_MINIO_ACCESS_KEY")
 	v.BindEnv("minio.secretAccessKey", "GCS_MINIO_SECRET_KEY")

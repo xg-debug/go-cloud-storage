@@ -1,4 +1,4 @@
-// Package architecture checks source ownership in addition to Go's internal rules.
+// Package architecture checks modular monolith boundaries in addition to Go's internal rules.
 package architecture
 
 import (
@@ -15,22 +15,19 @@ import (
 
 const module = "go-cloud-storage/backend/"
 
-func owner(path string) string {
+func moduleName(path string) string {
 	parts := strings.Split(filepath.ToSlash(path), "/")
-	if parts[0] == "gateway" {
-		return "gateway"
-	}
-	if len(parts) > 1 && parts[0] == "services" {
-		return "services/" + parts[1]
+	if len(parts) >= 3 && parts[0] == "internal" && parts[1] == "modules" {
+		return parts[2]
 	}
 	return ""
 }
 
 func TestServiceBoundaries(t *testing.T) {
 	root := ".."
-	for _, removed := range []string{"internal", "infrastructure", "services/runtime", "cmd"} {
+	for _, removed := range []string{"services", "gateway", "infrastructure", "pkg/rpc", "pkg/storagehttp", "pkg/auth"} {
 		if _, err := os.Stat(filepath.Join(root, removed)); !os.IsNotExist(err) {
-			t.Errorf("central implementation %s must not return: %v", removed, err)
+			t.Errorf("removed microservice directory %s must not return: %v", removed, err)
 		}
 	}
 	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
@@ -49,22 +46,24 @@ func TestServiceBoundaries(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		sourceOwner := owner(rel)
+		sourceModule := moduleName(rel)
 		for _, imp := range tree.Imports {
 			imported, _ := strconv.Unquote(imp.Path.Value)
 			if !strings.HasPrefix(imported, module) {
 				continue
 			}
 			target := strings.TrimPrefix(imported, module)
-			targetOwner := owner(target)
-			if targetOwner != "" && sourceOwner != targetOwner {
-				t.Errorf("%s imports another service: %s", rel, imported)
+			targetModule := moduleName(target)
+			if sourceModule != "" && targetModule != "" && sourceModule != targetModule {
+				t.Errorf("%s imports another module (%s -> %s): %s", rel, sourceModule, targetModule, imported)
 			}
 			if strings.HasPrefix(rel, "pkg/") && !strings.HasPrefix(target, "pkg/") {
 				t.Errorf("shared package %s depends on implementation %s", rel, target)
 			}
-			if strings.Contains(rel, "/internal/domain/") && (strings.Contains(target, "/application") || strings.Contains(target, "/adapters") || strings.Contains(target, "/transport") || strings.Contains(target, "/bootstrap")) {
-				t.Errorf("domain %s depends on outer layer %s", rel, target)
+			if strings.Contains(rel, "/domain/") {
+				if strings.Contains(target, "/application") || strings.Contains(target, "/adapters") || strings.Contains(target, "/transport") || strings.Contains(target, "/bootstrap") {
+					t.Errorf("domain %s depends on outer layer %s", rel, target)
+				}
 			}
 		}
 		if strings.HasPrefix(rel, "pkg/contracts/") {

@@ -41,7 +41,7 @@ def main():
             item.pop('name', None)
         for item in manifest.get('volumes', {}).values():
             item.pop('name', None)
-        for role, mapping in {'gateway':{8080:gateway_port}, 'minio':{9000:minio_port,9001:console_port}}.items():
+        for role, mapping in {'cloudbox':{8081:gateway_port}, 'minio':{9000:minio_port,9001:console_port}}.items():
             for port in manifest['services'][role]['ports']:
                 port['published'] = str(mapping[port['target']])
                 port['host_ip'] = '127.0.0.1'

@@ -3,7 +3,7 @@ WORKDIR /src
 COPY backend/go.mod backend/go.sum ./
 RUN go mod download
 COPY backend/ ./
-ARG TARGET=./gateway/cmd/server
+ARG TARGET=./cmd/server
 RUN GOMAXPROCS=1 CGO_ENABLED=0 go build -p=1 -trimpath -o /service ${TARGET}
 
 FROM alpine:3.22

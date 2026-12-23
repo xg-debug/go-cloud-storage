@@ -61,58 +61,32 @@ Go Cloud Storage 是一个前后端分离的私有云存储项目，产品界面
 
 ## 架构
 
-后端采用单仓库微服务结构。网关、六个基础业务服务及 AI API/Worker 各自拥有独立入口与私有实现，九个进程可独立构建和启动。业务数据由五个独立 schema 和数据库账号管理；开发环境默认共用一个 MySQL 实例。服务之间通过内部 HTTP 和 RabbitMQ 协作。
+后端采用**单二进制模块化单体架构**（`backend/cmd/server`），面向个人私有云盘场景去除了多余的内部 RPC、独立 Go 网关和双库拆分：
 
 ```mermaid
 flowchart LR
-    Web["Vue 3 Web"] -->|"同源 /api"| Gateway["Gin Gateway"]
-    Web -.->|"短期预签名分片 PUT"| MinIO
-    Gateway --> Auth["认证服务"]
-    Gateway --> User["用户服务"]
-    Gateway --> File["文件服务"]
-    Gateway --> Share["分享服务"]
-    Gateway --> Notify["通知服务 / SSE"]
-    Gateway --> AIAPI["AI API"]
-    Auth -->|"凭据与会话校验"| User
-    Share -->|"文件与分享版本校验"| File
-    User --> Storage["存储服务"]
-    File -->|"上传会话、签名与合并"| Storage
-    Share --> Storage
-    Storage --> MinIO[("MinIO")]
-    User --> UserDB[("cloudbox_user")]
-    File --> FileDB[("cloudbox_file")]
-    Share --> ShareDB[("cloudbox_share")]
-    Notify --> NotifyDB[("cloudbox_notification")]
-    AIAPI --> AIDB[("cloudbox_ai")]
-    AIWorker["AI Worker"] --> AIDB
-    AIWorker --> Qdrant[("Qdrant")]
-    AIWorker --> Storage
-    Auth --> Redis[("Redis")]
-    File --> Redis
-    Notify --> Redis
-    File -->|"事务 Outbox"| MQ[("RabbitMQ")]
-    Share -->|"事务 Outbox"| MQ
-    MQ --> Share
-    MQ --> Notify
-    MQ --> AIWorker
+    Web["Vue 3 Web"] -->|"同源 /api"| Server["CloudBox Server (GCS_MODE=all|api|worker)"]
+    Web -.->|"短期预签名分片 PUT"| MinIO[("MinIO")]
+    Server --> DB[("MySQL: cloudbox")]
+    Server --> Redis[("Redis DB 0")]
+    Server --> MinIO
+    Server -->|"事务 Outbox（仅 AI 削峰）"| MQ[("RabbitMQ")]
+    MQ --> Server
+    Server --> Qdrant[("Qdrant")]
 ```
 
-| 服务 | 职责与数据归属 |
+| 模块 / 运行模式 | 职责与数据归属 |
 | --- | --- |
-| gateway | 公开 API 路由、请求 ID、流式代理；不暴露内部存储接口 |
-| auth-service | 登录、注册入口、刷新与退出、JWT 内省；使用 Redis 会话 |
-| user-service | 用户资料、密码、头像及密码重置；拥有用户库 |
-| file-service | 文件、目录、分片上传、下载、收藏、配额和回收站；拥有文件库 |
-| storage-service | MinIO 对象操作、分片、Range、缩略图和预签名 URL；不访问业务数据库 |
-| share-service | 分享链接、提取码、有效期与统计；拥有分享库 |
-| notification-service | 站内通知持久化及 SSE 推送；拥有通知库 |
-| ai-service | API 提供语义搜索（支持格式与目录范围过滤）、索引状态/重建/补建与版本化 AI 摘要/标签/重命名建议；Worker 负责多格式解析与向量维护；拥有 AI 库 |
+| `modules/account` | 账号注册（同事务初始化根目录与配额）、登录、Redis 身份快照缓存、头像清理、密码重置任务 |
+| `modules/file` | 文件、目录、预签名分片直传、秒传、大文件异步哈希校验、按需签名、配额与回收站清理 |
+| `modules/share` | 分享链接、提取码防爆破、有效期与统计；删除文件同事务同步失效 |
+| `modules/notification` | 同事务写入站内通知 + 提交后 Redis PubSub SSE 实时广播 |
+| `modules/ai` | 可选模块（`GCS_AI_ENABLED=true\|false`）：语义搜索、多格式解析、版本化摘要/标签/重命名建议 |
+| `GCS_MODE` | 支持 `all`（默认单进程）、`api`（无状态扩副本）、`worker`（异步任务独立扩副本） |
 
-- **可靠事件**：业务数据与 Outbox 同事务提交，RabbitMQ 确认投递，消费者使用 Inbox 去重。
-- **文件生命周期**：删除递增分享版本，防止消息延迟导致旧链接复活；永久删除通过持久化任务重试物理对象清理。
-- **上传数据面**：文件字节由浏览器使用 15 分钟预签名 URL 直接写入私有 MinIO；Gateway、File Service 和 Storage Service 只处理鉴权、会话、签名、ETag 确认与合并控制。合并后重新计算完整 SHA-256，前端凭据不会发送到对象存储域名。
-- **依赖**：微服务模式要求 Redis 和 RabbitMQ；启用 AI Worker 时还需要 Qdrant。Redis 保存会话、分片状态和搜索历史，并用于通知实例间分发。
-- **代码边界**：每个服务的业务、模型、仓储、HTTP 接口与启动装配位于自己的 `internal/`，Go 编译器禁止跨服务导入。共用一个 `go.mod`，公共包只包含协议、通用端口与基础设施，不包含共享业务模型。`backend/architecture` 的测试持续检查依赖边界。
+- **强一致 + 轻异步**：账号初始化、文件删除与分享失效、站内通知入库均在同一个本地 MySQL 事务中强一致完成；RabbitMQ 仅用于 `AI` 文档解析与向量索引削峰，并定期批量清理 7 天前已投递的 Outbox / Inbox 记录。
+- **上传数据面**：文件字节由浏览器使用 15 分钟预签名 URL 直接写入私有 MinIO；后端只处理鉴权、会话、签名、ETag 确认与合并控制。`<= 64 MiB` 合并同步校验 SHA-256，`> 64 MiB` 异步校验回填，避免阻塞合并请求。
+- **代码边界**：`internal/modules/<module>` 之间禁止直接交叉导入，仅在 `internal/bootstrap/` 通过显式端口适配器装配；`backend/architecture` 的测试持续校验模块边界与 `pkg/contracts` 纯净性。
 
 认证使用 Redis 保存每个账号的当前会话 ID；重新登录会替换旧会话，退出会同时撤销 Access/Refresh Token。Redis 不可用时认证失败关闭，返回 503，不清除客户端 Cookie。升级到会话 ID 版本后，旧令牌需要重新登录；更新时应同步替换所有认证服务和文件服务实例，避免旧实例继续使用旧的撤销或分片清理规则。
 
@@ -143,7 +117,7 @@ AI 当前已完成核心检索、预览定位与单文件智能整理闭环（Ph
 
 | 依赖 | 用途 |
 | --- | --- |
-| Docker 与 Compose v2 | 构建九个后端进程，并运行 MySQL 8.0、Redis 7、RabbitMQ 3.13、MinIO、Qdrant |
+| Docker 与 Compose v2 | 构建三个后端进程，并运行 MySQL 8.0、Redis 7、RabbitMQ 3.13、MinIO、Qdrant |
 | Node.js 20 或更高、npm | 安装和运行 Vue 前端 |
 | Go 1.25.6 | 仅宿主机开发、测试或不使用容器构建时需要 |
 | Python 3 | 仅运行自动化集成测试和迁移演练时需要 |
@@ -155,7 +129,7 @@ git clone https://github.com/xg-debug/go-cloud-storage.git
 cd go-cloud-storage
 ```
 
-### 2. 配置并启动微服务
+### 2. 配置并启动后端服务
 
 ```bash
 cp deploy/.env.example deploy/.env
@@ -172,7 +146,7 @@ docker compose --env-file deploy/.env -f deploy/compose.yaml ps
 
 Dockerfile 已将 Go 编译固定为单任务、最多 1 个 CPU 核。开发 AI 功能时优先只启动基础设施并在宿主机运行目标服务；不要反复全量构建所有微服务。
 
-Compose 在全新数据卷中创建五个数据库及独立账号，服务通过开发用 AutoMigrate 创建所属表。已有 MySQL 数据卷不会重新执行初始化脚本，需手动创建 `cloudbox_ai` 及账号，并在关闭 `GCS_AUTO_MIGRATE=true` 时依次应用 [AI 索引迁移](deploy/migrations/20261203_ai_index.sql)、[AI 摘要迁移](deploy/migrations/20261207_ai_summary.sql) 与 [AI 摘要标签与重命名迁移](deploy/migrations/20261209_ai_summary_tags_rename.sql)。**已有数据必须先按 [迁移指南](deploy/MIGRATION.md) 备份并迁移，不要用包含 DROP TABLE 的 `db.sql` 升级现有数据库。**
+Compose 在全新数据卷中创建单一数据库 `cloudbox` 及对应账号，服务通过开发用 AutoMigrate 创建全部表。已有 MySQL 数据卷不会重新执行初始化脚本，需在关闭 `GCS_AUTO_MIGRATE=true` 时依次应用 [AI 索引迁移](deploy/migrations/20261203_ai_index.sql)、[AI 摘要迁移](deploy/migrations/20261207_ai_summary.sql) 与 [AI 摘要标签与重命名迁移](deploy/migrations/20261209_ai_summary_tags_rename.sql)。**已有数据必须先按 [迁移指南](deploy/MIGRATION.md) 备份并迁移，不要用包含 DROP TABLE 的 `db.sql` 升级现有数据库。**
 
 - 网关：`http://localhost:8081`。
 - MinIO S3：`http://localhost:9000`；控制台：`http://localhost:9001`。
@@ -187,7 +161,7 @@ Compose 在全新数据卷中创建五个数据库及独立账号，服务通过
 docker compose --env-file deploy/.env -f deploy/compose.yaml down
 ```
 
-不使用 Docker 的启动步骤、服务代码归属及旧入口退役说明见 [运行说明](backend/services/README.md)。
+架构详情、运行模式说明与性能优化设计见 [架构说明](docs/architecture.md)。
 
 ### 3. 启动前端
 
@@ -212,27 +186,26 @@ VUE_APP_DEV_API_TARGET=http://localhost:8081
 ```text
 go-cloud-storage/
 ├── backend/
-│   ├── gateway/
-│   │   ├── cmd/server/         # 独立网关入口
-│   │   └── internal/transport/ # 公开路由与流式代理
-│   ├── services/
-│   │   ├── auth-service/       # 认证、会话与用户 RPC 客户端
-│   │   ├── user-service/       # 用户业务、用户模型及用户库仓储
-│   │   ├── file-service/       # 文件业务、分片、配额、回收站及文件库仓储
-│   │   ├── storage-service/    # 对象 HTTP 接口与 MinIO 适配器
-│   │   ├── share-service/      # 分享业务、分享库及文件 RPC 客户端
-│   │   ├── notification-service/ # 通知业务、通知库与事件消费者
-│   │   └── ai-service/         # AI API/Worker、索引任务、解析与向量适配器
+│   ├── cmd/
+│   │   ├── server/             # 统一服务端入口（GCS_MODE=all|api|worker）
+│   │   └── ai-eval/            # Embedding 检索质量评估入口
+│   ├── internal/
+│   │   ├── bootstrap/          # 统一配置、数据库迁移、跨模块适配器装配、路由与后台任务
+│   │   └── modules/
+│   │       ├── account/        # 账号、登录、Redis 身份缓存、头像清理、重置邮件任务
+│   │       ├── file/           # 文件、目录、分片直传、秒传、配额、回收站清理
+│   │       ├── share/          # 分享链接、提取码、有效期与统计
+│   │       ├── notification/   # 站内通知持久化与 Redis PubSub SSE 分发
+│   │       └── ai/             # 文档解析、Qdrant 分组检索与版本化摘要/标签/重命名建议
 │   ├── pkg/
-│   │   ├── contracts/         # 服务间 HTTP DTO，无 ORM 模型
-│   │   ├── rpc/               # 内部 RPC 客户端、鉴权与请求校验
-│   │   ├── storagehttp/       # 对象协议与流式客户端
-│   │   ├── ports/             # 通用存储、事务和事件接口
-│   │   └── platform/          # MySQL/Redis 连接、事务与可靠消息基础设施
-│   ├── architecture/          # 服务依赖边界测试，包含在 go test ./...
-│   ├── conf/                  # 配置模板
-│   ├── migrations/            # 历史数据与增量 SQL
-│   └── go.mod                 # 单仓库共用依赖版本，不代表单进程
+│   │   ├── contracts/          # 纯数据 DTO，无 ORM 模型
+│   │   ├── httpmiddleware/     # RequestID、CSRF、Token 提取、Redis Lua 原子限流
+│   │   ├── ports/              # 通用存储、事务和事件接口
+│   │   └── platform/           # MySQL/Redis/MinIO/事务与可靠消息基础设施
+│   ├── architecture/           # 模块依赖边界测试，包含在 go test ./...
+│   ├── conf/                   # 配置模板
+│   ├── migrations/             # 历史数据与增量 SQL
+│   └── go.mod
 ├── frontend/
 │   ├── public/                 # 静态资源与 PWA 图标
 │   └── src/
@@ -243,30 +216,17 @@ go-cloud-storage/
 │       ├── services/           # 认证会话服务
 │       ├── store/              # Vuex 状态与上传队列
 │       └── views/              # 页面视图
+├── docs/                       # 架构设计、AI 规划与优化报告
 ├── image/                      # README 界面截图
 ├── deploy/                     # Compose、镜像、配置模板、迁移与验收记录
 ├── scripts/
-│   ├── integration/            # 七服务联调、Compose 验证和迁移演练
+│   ├── integration/            # 联调 smoke 测试、Compose 验证和迁移演练
 │   └── perf/                   # 性能测试脚本
-├── db.sql                      # 单体全新建库结构，不能用于升级已有库
+├── db.sql                      # 全新建库结构，不能用于升级已有库
 └── README.md
 ```
 
-以文件服务为例，源码在所属服务内完成分层：
-
-```text
-backend/services/file-service/
-├── cmd/server/main.go
-└── internal/
-    ├── bootstrap/       # 配置、依赖装配、路由、所属表迁移和后台任务
-    ├── application/     # 文件、上传下载、回收站等业务
-    ├── domain/          # 仅文件服务使用的模型与 DTO
-    ├── ports/           # 文件读写、分片会话接口
-    ├── adapters/        # 文件库仓储、Redis 会话、分享 RPC 客户端
-    └── transport/       # HTTP 控制器和内部文件接口
-```
-
-认证与存储服务按实际职责保留所需层级，不创建空的业务或数据库目录。旧 `backend/cmd/main.go` 单体入口和过渡 Compose 已退役；如需旧版本回退，应使用迁移前保存的代码、镜像及配置，不能让旧入口直接写入拆分后的数据库。
+每个业务模块内部保持 `application / domain / ports / adapters / transport` 清晰分层，且模块之间禁止直接交叉导入，仅在 `internal/bootstrap/adapters.go` 中完成显式装配。
 
 ## API 概览
 
@@ -310,7 +270,7 @@ backend/services/file-service/
 # 前端测试与生产构建
 (cd frontend && npm ci && npm test && npm run build)
 
-# 七服务容器联调与隔离迁移演练，需要 Docker 和 Python 3
+# 单二进制模块化单体容器联调与隔离迁移演练，需要 Docker 和 Python 3
 python3 scripts/integration/microservices_smoke.py --containers --migration-rehearsal
 
 # 校验仓库原始 Compose 部署配置
@@ -335,6 +295,6 @@ python3 scripts/integration/compose_deployment_smoke.py
 
 当前仓库尚未提交许可证文件。在许可证明确之前，仓库公开可见不等于自动授予复制、修改或分发权限。
 
-对象清理与消息重试的运维说明见 [服务运行说明](backend/services/README.md#2026-10-21-可靠性更新)；新增[只读对象对账工具](backend/tools/object-reconcile/README.md)，支持孤儿候选、缺失对象和重复扫描对比。已有部署需先执行用户库的[头像清理表迁移](deploy/migrations/20261021_avatar_deletion.sql)。
+对象清理与消息重试的运维说明见 [架构说明](docs/architecture.md)；新增[只读对象对账工具](backend/tools/object-reconcile/README.md)，支持孤儿候选、缺失对象和重复扫描对比。已有部署需先执行[头像清理表迁移](deploy/migrations/20261021_avatar_deletion.sql)。
 
-账号与头像输入校验、持久化密码重置邮件任务见[服务运行说明](backend/services/README.md#2026-12-02-账号与头像输入修复)。关闭 AutoMigrate 的已有环境还需执行[密码重置邮件任务迁移](deploy/migrations/20261027_reset_email_job.sql)。
+账号与头像输入校验、持久化密码重置邮件任务见[架构说明](docs/architecture.md)。关闭 AutoMigrate 的已有环境还需执行[密码重置邮件任务迁移](deploy/migrations/20261027_reset_email_job.sql)。

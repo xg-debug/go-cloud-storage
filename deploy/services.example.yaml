@@ -1,5 +1,5 @@
 server:
-  port: 8081 # overridden per service by GCS_SERVER_PORT
+  port: 8081 # overridden by GCS_SERVER_PORT (worker defaults to 8090)
   env: prod
   storagePath: /tmp/upload
   publicBaseURL: http://localhost:8080
@@ -8,8 +8,8 @@ server:
 database:
   host: mysql
   port: 3306
-  user: required-via-env
-  dbname: required-via-env
+  user: cloudbox
+  dbname: cloudbox
   maxOpenConns: 30
   maxIdleConns: 10
   connMaxLifetime: 1h
@@ -21,11 +21,15 @@ redis:
   port: 6379
   db: 0
   poolSize: 20
-storageService:
-  url: http://storage-service:8082
+minio:
+  endpoint: minio:9000
+  publicEndpoint: localhost:9000
+  bucket: go-cloud-storage
+  region: us-east-1
+  useSSL: false
 rabbitmq:
   enabled: true
-  url: "" # GCS_RABBITMQ_URL required
+  url: "" # GCS_RABBITMQ_URL required when GCS_AI_ENABLED=true
   scanIntervalSeconds: 60
 security:
   maxFileSizeMB: 500

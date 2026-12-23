@@ -8,9 +8,18 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/go-redis/redis/v8"
 
 	cache "go-cloud-storage/backend/pkg/platform/cache"
 )
+
+var fixedWindowIncrScript = redis.NewScript(`
+local c = redis.call('INCR', KEYS[1])
+if c == 1 then
+  redis.call('PEXPIRE', KEYS[1], ARGV[1])
+end
+return c
+`)
 
 // ipRateLimiter 基于客户端 IP 的固定窗口限流器。
 // 用途：登录/注册/找回密码等公开接口的防暴力破解与滥用防护。
@@ -59,12 +68,8 @@ func (rl *ipRateLimiter) allow(route, ip string) bool {
 	if rdb != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		// 固定窗口：首次 INCR 时设置过期时间
-		n, err := rdb.Incr(ctx, key).Result()
+		n, err := fixedWindowIncrScript.Run(ctx, rdb, []string{key}, rl.window.Milliseconds()).Int64()
 		if err == nil {
-			if n == 1 {
-				rdb.Expire(ctx, key, rl.window)
-			}
 			return n <= int64(rl.limit)
 		}
 		// Redis 异常时降级到内存计数

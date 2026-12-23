@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-func TestRemoteStorageEnvironmentWithoutMinioCredentials(t *testing.T) {
+func TestMinioAndProxyEnvironmentBindings(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
 	if err := os.WriteFile("go-cloud-storage.dev.yaml", []byte(`server:
@@ -13,19 +13,23 @@ func TestRemoteStorageEnvironmentWithoutMinioCredentials(t *testing.T) {
   allowedOrigins: [http://localhost:8080]
 database:
   host: mysql
-  dbname: file-store
+  dbname: cloudbox
 `), 0600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("GCS_STORAGE_URL", "http://storage-service:8082")
-	t.Setenv("GCS_STORAGE_TOKEN", "test-storage-token-at-least-32-bytes")
+	t.Setenv("GCS_MINIO_ENDPOINT", "minio:9000")
+	t.Setenv("GCS_MINIO_BUCKET", "cloudbox-bucket")
+	t.Setenv("GCS_DB_NAME", "cloudbox")
 	t.Setenv("GCS_TRUSTED_PROXIES", "172.30.0.2")
 	cfg, err := LoadConfig()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.StorageService.URL != "http://storage-service:8082" || cfg.StorageService.Token != "test-storage-token-at-least-32-bytes" {
-		t.Fatal("remote storage environment not bound")
+	if cfg.Minio.Endpoint != "minio:9000" || cfg.Minio.Bucket != "cloudbox-bucket" {
+		t.Fatalf("minio env not bound: %+v", cfg.Minio)
+	}
+	if cfg.Database.DBName != "cloudbox" {
+		t.Fatalf("database env not bound: %+v", cfg.Database)
 	}
 	if len(cfg.Server.TrustedProxies) != 1 || cfg.Server.TrustedProxies[0] != "172.30.0.2" {
 		t.Fatal("proxy trust not bound")
