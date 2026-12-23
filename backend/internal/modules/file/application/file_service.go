@@ -112,6 +112,9 @@ type FileService interface {
 	GetFolderTree(ctx context.Context, userId int) ([]FolderNode, error)
 	MoveFile(ctx context.Context, userId int, fileId, targetFolderId string) error
 	CopyFile(ctx context.Context, userId int, fileId, targetFolderId string) error
+	BatchDelete(userId int, fileIds []string) (*BatchOpResult, error)
+	BatchMove(ctx context.Context, userId int, fileIds []string, targetFolderId string) (*BatchOpResult, error)
+	EnsureFolderPath(ctx context.Context, userId int, parentId string, relativePath string) (string, int, error)
 
 	ResolveFileURLs(ctx context.Context, file *domain.File) (string, string)
 	ResolveThumbnailURL(ctx context.Context, file *domain.File) string
@@ -750,6 +753,143 @@ func (s *fileService) GetDuplicateFiles(ctx context.Context, userId int) ([]Dupl
 	}
 
 	return result, totalWasted, nil
+}
+
+type BatchItemError struct {
+	FileID string `json:"fileId"`
+	Error  string `json:"error"`
+}
+
+type BatchOpResult struct {
+	Succeeded int              `json:"succeeded"`
+	Failed    int              `json:"failed"`
+	Errors    []BatchItemError `json:"errors,omitempty"`
+}
+
+const maxBatchOpItems = 200
+const maxEnsureFolderDepth = 20
+
+func normalizeBatchIDs(fileIds []string) ([]string, error) {
+	out := make([]string, 0, len(fileIds))
+	seen := make(map[string]struct{}, len(fileIds))
+	for _, raw := range fileIds {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	if len(out) == 0 {
+		return nil, errors.New("请选择至少一个文件或文件夹")
+	}
+	if len(out) > maxBatchOpItems {
+		return nil, errors.New("单次最多操作 200 项")
+	}
+	return out, nil
+}
+
+func (s *fileService) BatchDelete(userId int, fileIds []string) (*BatchOpResult, error) {
+	ids, err := normalizeBatchIDs(fileIds)
+	if err != nil {
+		return nil, err
+	}
+	res := &BatchOpResult{}
+	for _, id := range ids {
+		if delErr := s.Delete(id, userId); delErr != nil {
+			res.Failed++
+			res.Errors = append(res.Errors, BatchItemError{FileID: id, Error: delErr.Error()})
+			continue
+		}
+		res.Succeeded++
+	}
+	return res, nil
+}
+
+func (s *fileService) BatchMove(ctx context.Context, userId int, fileIds []string, targetFolderId string) (*BatchOpResult, error) {
+	ids, err := normalizeBatchIDs(fileIds)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.ensureTargetFolder(ctx, userId, targetFolderId); err != nil {
+		return nil, err
+	}
+	res := &BatchOpResult{}
+	for _, id := range ids {
+		if moveErr := s.MoveFile(ctx, userId, id, targetFolderId); moveErr != nil {
+			res.Failed++
+			res.Errors = append(res.Errors, BatchItemError{FileID: id, Error: moveErr.Error()})
+			continue
+		}
+		res.Succeeded++
+	}
+	return res, nil
+}
+
+func parseRelativeFolderSegments(relativePath string) ([]string, error) {
+	normalized := strings.ReplaceAll(strings.TrimSpace(relativePath), "\\", "/")
+	normalized = strings.Trim(normalized, "/")
+	if normalized == "" {
+		return nil, nil
+	}
+	rawParts := strings.Split(normalized, "/")
+	parts := make([]string, 0, len(rawParts))
+	for _, seg := range rawParts {
+		seg = strings.TrimSpace(seg)
+		if seg == "" || seg == "." || seg == ".." {
+			return nil, errors.New("非法的文件夹路径")
+		}
+		if err := validateFileName(seg); err != nil {
+			return nil, err
+		}
+		parts = append(parts, seg)
+	}
+	if len(parts) > maxEnsureFolderDepth {
+		return nil, errors.New("目录层级过深（最多 20 层）")
+	}
+	return parts, nil
+}
+
+func (s *fileService) EnsureFolderPath(ctx context.Context, userId int, parentId string, relativePath string) (string, int, error) {
+	parentId = strings.TrimSpace(parentId)
+	if err := s.ensureTargetFolder(ctx, userId, parentId); err != nil {
+		return "", 0, err
+	}
+	segments, err := parseRelativeFolderSegments(relativePath)
+	if err != nil {
+		return "", 0, err
+	}
+	curParent := parentId
+	createdCount := 0
+	for _, seg := range segments {
+		existing, err := s.fileRepo.GetFileByParentAndName(ctx, userId, curParent, seg)
+		if err != nil {
+			return "", createdCount, err
+		}
+		if existing != nil {
+			if !existing.IsDir {
+				return "", createdCount, errors.New("路径中存在同名文件: " + seg)
+			}
+			curParent = existing.Id
+			continue
+		}
+		folder, createErr := s.fileRepo.CreateFolder(userId, seg, curParent)
+		if createErr != nil {
+			// Handle concurrent folder creation idempotently.
+			existing, lookupErr := s.fileRepo.GetFileByParentAndName(ctx, userId, curParent, seg)
+			if lookupErr == nil && existing != nil && existing.IsDir {
+				curParent = existing.Id
+				continue
+			}
+			return "", createdCount, createErr
+		}
+		createdCount++
+		curParent = folder.Id
+	}
+	return curParent, createdCount, nil
 }
 
 func nullToString(ns sql.NullString) string {

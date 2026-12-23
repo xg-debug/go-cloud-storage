@@ -17,6 +17,7 @@ import (
 
 type fakeUploadFileRepo struct {
 	duplicate       bool
+	existingNames   map[string]bool
 	existing        *domain.File
 	sourceGone      bool
 	createErr       error
@@ -28,7 +29,10 @@ type fakeUploadFileRepo struct {
 	}
 }
 
-func (f *fakeUploadFileRepo) CheckDuplicateName(context.Context, int, string, string) (bool, error) {
+func (f *fakeUploadFileRepo) CheckDuplicateName(_ context.Context, _ int, _ string, name string) (bool, error) {
+	if f.existingNames != nil {
+		return f.existingNames[name], nil
+	}
 	return f.duplicate, nil
 }
 func (f *fakeUploadFileRepo) FindByHash(context.Context, int, string) (*domain.File, error) {
@@ -545,6 +549,52 @@ func TestMergeChunksDefersLargeFileHashVerification(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for async hash update")
+	}
+}
+
+func TestInitChunkUploadConflictStrategies(t *testing.T) {
+	const mb = int64(1024 * 1024)
+	baseInput := InitChunkUploadInput{
+		UserID: 1, FileName: "report.pdf", FileHash: strings.Repeat("e", 64),
+		FileSize: mb, ChunkSize: 10 * mb, TotalChunks: 1,
+	}
+
+	// Default (fail) rejects duplicate name.
+	failFiles := &fakeUploadFileRepo{existingNames: map[string]bool{"report.pdf": true}}
+	failApp := newUploadTestApp(failFiles, &fakeUploadQuotaRepo{available: 10 * mb}, &fakeTxManager{}, newFakeSessionStore(), &fakeStorage{}, &fakeEventBus{})
+	if _, err := failApp.InitChunkUpload(context.Background(), baseInput); err == nil {
+		t.Fatal("expected duplicate name rejection with default strategy")
+	}
+
+	// Skip returns Finished + Skipped without starting MinIO upload.
+	skipInput := baseInput
+	skipInput.ConflictStrategy = ConflictSkip
+	skipStorage := &fakeStorage{}
+	skipApp := newUploadTestApp(failFiles, &fakeUploadQuotaRepo{available: 10 * mb}, &fakeTxManager{}, newFakeSessionStore(), skipStorage, &fakeEventBus{})
+	res, err := skipApp.InitChunkUpload(context.Background(), skipInput)
+	if err != nil || !res.Finished || !res.Skipped {
+		t.Fatalf("expected skipped result, got res=%+v err=%v", res, err)
+	}
+	if skipStorage.initCalls != 0 {
+		t.Fatalf("expected no multipart init when skipped, got %d", skipStorage.initCalls)
+	}
+
+	// Rename skips existing "report.pdf" and "report (1).pdf", picks "report (2).pdf".
+	renameFiles := &fakeUploadFileRepo{existingNames: map[string]bool{"report.pdf": true, "report (1).pdf": true}}
+	renameInput := baseInput
+	renameInput.ConflictStrategy = ConflictRename
+	renameSessions := newFakeSessionStore()
+	renameApp := newUploadTestApp(renameFiles, &fakeUploadQuotaRepo{available: 10 * mb}, &fakeTxManager{}, renameSessions, &fakeStorage{initUploadID: "u-ren"}, &fakeEventBus{})
+	res, err = renameApp.InitChunkUpload(context.Background(), renameInput)
+	if err != nil {
+		t.Fatalf("unexpected rename error: %v", err)
+	}
+	if res.FileName != "report (2).pdf" {
+		t.Fatalf("expected renamed file 'report (2).pdf', got %q", res.FileName)
+	}
+	savedSession, err := renameSessions.Get(context.Background(), 1, baseInput.FileHash)
+	if err != nil || savedSession.FileName != "report (2).pdf" {
+		t.Fatalf("expected session to record renamed name, got %+v err=%v", savedSession, err)
 	}
 }
 

@@ -38,7 +38,7 @@
     <el-dialog v-model="detailVisible" title="分享详情" width="500px">
       <div v-if="currentShare" class="d-grid">
         <div class="d-r"><span class="d-l">文件名</span><span class="d-v">{{ currentShare.fileName }}</span></div>
-        <div class="d-r"><span class="d-l">大小</span><span class="d-v">{{ formatSize(currentShare.fileSize) }}</span></div>
+        <div class="d-r"><span class="d-l">大小</span><span class="d-v">{{ currentShare.isDir ? '文件夹' : formatSize(currentShare.fileSize) }}</span></div>
         <div class="d-r"><span class="d-l">提取码</span>
           <span v-if="currentShare.extractCode" class="d-code-group">
             <span class="d-code">{{ currentShare.extractCode }}</span>
@@ -95,8 +95,8 @@ async function load() {
     totalItems.value = r?.total || list.length || 0
   } catch { ElMessage.error('加载失败') } finally { loading.value = false }
 }
-const iconComp = t => ({ image: 'Picture', video: 'VideoCamera', audio: 'Headset', document: 'Document' }[t] || 'Files')
-const iconColor = t => ({ image: '#EC4899', video: '#EF4444', audio: '#8B5CF6', document: '#2F6BFF' }[t] || '#6B7280')
+const iconComp = t => ({ folder: 'Folder', image: 'Picture', video: 'VideoCamera', audio: 'Headset', document: 'Document' }[t] || 'Files')
+const iconColor = t => ({ folder: '#F59E0B', image: '#EC4899', video: '#EF4444', audio: '#8B5CF6', document: '#2F6BFF' }[t] || '#6B7280')
 function buildLink(s) { if (!s) return ''; if (s.shareUrl?.startsWith('http')) return s.shareUrl; if (s.shareToken) return `${location.origin}/s/${s.shareToken}`; return '' }
 async function copyLink(s) { try { await navigator.clipboard.writeText(buildLink(s)); ElMessage.success('链接已复制') } catch { ElMessage.error('复制失败') } }
 async function copyText(t) { try { await navigator.clipboard.writeText(t); ElMessage.success('已复制') } catch { ElMessage.error('复制失败') } }

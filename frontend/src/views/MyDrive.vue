@@ -358,7 +358,7 @@
         <div class="details-actions">
           <el-button v-if="!selectedFile.is_dir" type="primary" :icon="View" @click="handleAction(selectedFile, 'preview')">预览</el-button>
           <el-button v-if="!selectedFile.is_dir" :icon="Download" @click="handleAction(selectedFile, 'download')">下载</el-button>
-          <el-button v-if="!selectedFile.is_dir" :icon="Share" @click="handleAction(selectedFile, 'share')">分享</el-button>
+          <el-button :icon="Share" @click="handleAction(selectedFile, 'share')">分享</el-button>
         </div>
         <section v-if="selectedFileAIEligible" class="details-ai" aria-live="polite">
           <div class="details-ai-head">
@@ -441,7 +441,6 @@
         <div class="batch-actions">
           <el-button size="small" round @click="handleBatchAction('download')"><el-icon><Download /></el-icon>下载</el-button>
           <el-button size="small" round @click="handleBatchAction('move')"><el-icon><FolderOpened /></el-icon>移动</el-button>
-          <el-button size="small" round @click="handleBatchAction('share')"><el-icon><Share /></el-icon>分享</el-button>
           <el-button size="small" type="danger" round @click="handleBatchAction('delete')"><el-icon><Delete /></el-icon>删除</el-button>
         </div>
         <el-button size="small" link @click="selectedIds = []"><el-icon><Close /></el-icon></el-button>
@@ -626,7 +625,7 @@ import {
   ArrowDown, ArrowLeft, ArrowRight, Close, Delete, Download, Edit, Folder, FolderAdd, FolderOpened,
   Grid, HomeFilled, List, MoreFilled, Search, Share, SortDown, SortUp, Star, Upload, View, Warning
 } from '@element-plus/icons-vue'
-import { listFiles, createFolder, deleteFile, renameFile, previewFile, searchFiles, getFolderTree, moveFile, createBatchDownload } from '@/api/file'
+import { listFiles, createFolder, deleteFile, batchDeleteFiles, renameFile, previewFile, searchFiles, getFolderTree, moveFile, batchMoveFiles, createBatchDownload } from '@/api/file'
 import { addFavorite } from '@/api/favorite'
 import { getFileIcon, getFileIconColor } from '@/utils/fileIcon'
 import CreateShareDialog from '@/components/CreateShareDialog.vue'
@@ -1044,9 +1043,14 @@ function handleAction(item, cmd) {
     preview: () => handlePreview(item),
     aiSummary: () => openFileAISummary(item),
     share: () => {
-      if (item.is_dir) { ElMessage.warning('暂不支持分享文件夹'); return }
       const extension = item.file_extension || item.name.split('.').pop()
-      shareFileInfo.value = { id: item.id, name: item.name, size: item.size, fileType: getFileType(extension) }
+      shareFileInfo.value = {
+        id: item.id,
+        name: item.name,
+        size: item.size,
+        isDir: !!item.is_dir,
+        fileType: item.is_dir ? 'folder' : getFileType(extension)
+      }
       shareDialogVisible.value = true
     },
     star: () => { addFavorite(item.id).then(() => ElMessage.success('已收藏')).catch(() => ElMessage.error('收藏失败')) },
@@ -1374,11 +1378,11 @@ async function confirmDelete() {
   deleting.value = true
   try {
     if (deleteTarget.value.ids) {
-      // Batch delete
-      for (const fid of deleteTarget.value.ids) {
-        try { await deleteFile(fid) } catch (e) { console.error('Failed to delete file', fid, e) }
-      }
-      ElMessage.success(`已删除 ${deleteTarget.value.ids.length} 个文件`)
+      const res = await batchDeleteFiles(deleteTarget.value.ids)
+      const ok = res?.succeeded ?? 0
+      const fail = res?.failed ?? 0
+      if (fail > 0) ElMessage.warning(`已删除 ${ok} 项，失败 ${fail} 项`)
+      else ElMessage.success(`已删除 ${ok} 项`)
       selectedIds.value = []
     } else {
       await deleteFile(deleteTarget.value.id)
@@ -1390,23 +1394,37 @@ async function confirmDelete() {
   finally { deleting.value = false }
 }
 
+function markDisabledFolders(nodes, selfDisabledSet, subtreeDisabledSet = new Set(), parentDisabled = false) {
+  return (nodes || []).map(node => {
+    const inSubtree = parentDisabled || subtreeDisabledSet.has(node.id)
+    const disabled = inSubtree || selfDisabledSet.has(node.id)
+    return {
+      ...node,
+      disabled,
+      children: markDisabledFolders(node.children, selfDisabledSet, subtreeDisabledSet, inSubtree)
+    }
+  })
+}
+
 async function handleMove(item) {
   moveTarget.value = item; moveDialogVisible.value = true; selectedFolder.value = null
   try {
     const res = await getFolderTree()
-    folderTree.value = (res.list || []).map(n => ({ ...n, disabled: n.id === item.id || n.id === (item.parent_id || currentParentId.value) }))
+    const selfDisabledSet = new Set([item.parent_id || currentParentId.value])
+    const subtreeDisabledSet = new Set(item.is_dir ? [item.id] : [])
+    folderTree.value = markDisabledFolders(res.list || [], selfDisabledSet, subtreeDisabledSet)
   } catch { ElMessage.error('加载文件夹失败') }
 }
 function onFolderSelect(node) { if (!node.disabled) selectedFolder.value = node }
 async function confirmMove() {
   if (!selectedFolder.value) return; moving.value = true
   try {
-    // Batch move: iterate selected files
     if (moveTarget.value.ids) {
-      for (const fid of moveTarget.value.ids) {
-        try { await moveFile({ fileId: fid, targetFolderId: selectedFolder.value.id }) } catch (e) { console.error('Failed to move file', fid, e) }
-      }
-      ElMessage.success(`已移动 ${moveTarget.value.ids.length} 个文件`)
+      const res = await batchMoveFiles(moveTarget.value.ids, selectedFolder.value.id)
+      const ok = res?.succeeded ?? 0
+      const fail = res?.failed ?? 0
+      if (fail > 0) ElMessage.warning(`已移动 ${ok} 项，失败 ${fail} 项`)
+      else ElMessage.success(`已移动 ${ok} 项`)
       selectedIds.value = []
     } else {
       await moveFile({ fileId: moveTarget.value.id, targetFolderId: selectedFolder.value.id })
@@ -1432,12 +1450,10 @@ async function handleBatchAction(cmd) {
   if (cmd === 'download') {
     await batchDownloadHandler()
   } else if (cmd === 'delete') {
-    deleteTarget.value = { name: `${selectedIds.value.length} 个文件`, ids: selectedIds.value.slice() }
+    deleteTarget.value = { name: `${selectedIds.value.length} 项`, ids: selectedIds.value.slice() }
     deleteDialogVisible.value = true
   } else if (cmd === 'move') {
     batchMoveHandler()
-  } else if (cmd === 'share') {
-    ElMessage.info('暂不支持批量分享，请逐个文件分享')
   }
 }
 
@@ -1468,14 +1484,13 @@ async function batchDownloadHandler() {
 
 function batchMoveHandler() {
   if (selectedIds.value.length === 0) return
-  moveTarget.value = { name: `${selectedIds.value.length} 个文件`, id: selectedIds.value[0] }
+  moveTarget.value = { name: `${selectedIds.value.length} 项`, ids: selectedIds.value.slice() }
   moveDialogVisible.value = true
   selectedFolder.value = null
   getFolderTree().then(res => {
-    folderTree.value = (res.list || []).map(n => ({
-      ...n,
-      disabled: selectedIds.value.includes(n.id)
-    }))
+    const selfDisabledSet = new Set([currentParentId.value])
+    const subtreeDisabledSet = new Set(selectedIds.value)
+    folderTree.value = markDisabledFolders(res.list || [], selfDisabledSet, subtreeDisabledSet)
   }).catch(() => ElMessage.error('加载文件夹失败'))
 }
 

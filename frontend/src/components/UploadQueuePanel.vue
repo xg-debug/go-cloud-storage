@@ -19,11 +19,12 @@
             <el-icon v-else :size="18" color="#9CA3AF"><Clock /></el-icon>
           </div>
           <div class="uq-task-body">
-            <div class="uq-task-name" :title="task.fileName">{{ task.fileName }}</div>
+            <div class="uq-task-name" :title="task.relativePath || task.fileName">{{ task.relativePath || task.fileName }}</div>
             <div class="uq-task-meta">
               <span>{{ formatSize(task.fileSize) }}</span>
               <span v-if="task.status === 'uploading'">{{ task.progress }}%</span>
               <span v-else-if="task.status === 'failed'" class="uq-error">{{ task.error || '上传失败' }}</span>
+              <span v-else-if="task.status === 'completed' && task.skipped">已跳过</span>
               <span v-else-if="task.status === 'completed'">已完成</span>
               <span v-else-if="task.status === 'paused'">已暂停</span>
               <span v-else-if="task.status === 'pending'">等待中</span>

@@ -262,6 +262,9 @@ func setUp(ctx context.Context, db *gorm.DB, storage ports.Storage, cfg *config.
 		fileGroup.GET("/chunk/progress", uploadCtrl.GetChunkUploadProgress)
 
 		fileGroup.DELETE("/:fileId", fileCtrl.Delete)
+		fileGroup.POST("/batch-delete", fileCtrl.BatchDelete)
+		fileGroup.POST("/batch-move", fileCtrl.BatchMove)
+		fileGroup.POST("/ensure-folder-path", fileCtrl.EnsureFolderPath)
 		fileGroup.POST("/rename", fileCtrl.Rename)
 		fileGroup.GET("/folders/tree", fileCtrl.GetFolderTree)
 		fileGroup.POST("/move", fileCtrl.MoveFile)
@@ -312,6 +315,8 @@ func setUp(ctx context.Context, db *gorm.DB, storage ports.Storage, cfg *config.
 		shareGroup.PUT("/:shareId/cancel", shareCtrl.CancelShare)
 	}
 	ginServer.GET("/s/:token", middleware.NewIPRateLimiter(60, time.Minute), shareCtrl.AccessShare)
+	ginServer.GET("/s/:token/files", middleware.NewIPRateLimiter(60, time.Minute), shareCtrl.ListSharedFolder)
+	ginServer.GET("/s/:token/preview", middleware.NewIPRateLimiter(60, time.Minute), shareCtrl.PreviewSharedFile)
 	ginServer.GET("/s/:token/download", middleware.NewIPRateLimiter(60, time.Minute), shareCtrl.DownloadSharedFile)
 
 	// 4. Notification module (direct DB write + Redis PubSub SSE fanout)

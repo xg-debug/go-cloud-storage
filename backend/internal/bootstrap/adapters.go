@@ -148,6 +148,30 @@ func (r *directShareFileReader) GetFileByIds(ids []string) ([]contracts.FileMeta
 	return out, nil
 }
 
+func (r *directShareFileReader) ListFolderChildren(ctx context.Context, userID int, folderID string, page, pageSize int) ([]contracts.FileMetadata, int64, error) {
+	if r == nil || r.files == nil || userID <= 0 || strings.TrimSpace(folderID) == "" {
+		return []contracts.FileMetadata{}, 0, nil
+	}
+	files, total, err := r.files.GetFiles(ctx, userID, folderID, page, pageSize, "name", "asc")
+	if err != nil {
+		return nil, 0, err
+	}
+	out := make([]contracts.FileMetadata, 0, len(files))
+	for _, f := range files {
+		if !f.IsDeleted {
+			out = append(out, fileMetadata(f))
+		}
+	}
+	return out, total, nil
+}
+
+func (r *directShareFileReader) IsWithinFolder(ctx context.Context, userID int, rootFolderID, targetID string) (bool, error) {
+	if r == nil || r.files == nil || userID <= 0 || strings.TrimSpace(rootFolderID) == "" || strings.TrimSpace(targetID) == "" {
+		return false, nil
+	}
+	return r.files.IsSubFolder(ctx, userID, rootFolderID, targetID)
+}
+
 // directAIFileReader exposes file metadata and subtree queries directly to the
 // AI module in-process, replacing the legacy internal HTTP RPC client.
 type directAIFileReader struct {

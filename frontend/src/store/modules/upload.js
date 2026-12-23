@@ -71,20 +71,28 @@ export default {
     }
   },
   actions: {
-    async addToQueue({ commit, dispatch }, { files, parentId }) {
-      for (const file of files) {
+    async addToQueue({ commit, dispatch }, { files, parentId, conflictStrategy }) {
+      for (const entry of files) {
+        const isWrapped = entry && typeof entry === 'object' && entry.file
+        const file = isWrapped ? entry.file : entry
+        const itemParentId = isWrapped && entry.parentId !== undefined ? entry.parentId : parentId
+        const itemRelativePath = isWrapped ? (entry.relativePath || '') : ''
+        const itemStrategy = isWrapped && entry.conflictStrategy ? entry.conflictStrategy : conflictStrategy
         if (!file || !file.name) continue
         const task = {
           id: genId(),
           fileName: file.name,
+          relativePath: itemRelativePath,
           fileSize: file.size,
           progress: 0,
           status: 'pending',
+          skipped: false,
+          conflictStrategy: itemStrategy || '',
           // A small file is one final multipart part, so no file bytes need to
           // traverse Gateway/File/Storage Service.
           type: 'chunked',
           file,
-          parentId,
+          parentId: itemParentId,
           fileHash: '',
           uploadedChunks: [],
           totalChunks: Math.ceil(file.size / CHUNK_SIZE),
@@ -169,17 +177,29 @@ export default {
       checkState()
 
       // Init
-      const initRes = await chunkUploadInit({
+      const initPayload = {
         fileHash,
         parentId: task.parentId,
         fileName: task.fileName,
         fileSize: task.fileSize,
         chunkSize: CHUNK_SIZE,
         totalChunks: Math.ceil(task.fileSize / CHUNK_SIZE)
-      }, silentConfig(state, taskId, runSignal))
+      }
+      if (task.conflictStrategy) {
+        initPayload.conflictStrategy = task.conflictStrategy
+      }
+      const initRes = await chunkUploadInit(initPayload, silentConfig(state, taskId, runSignal))
 
       checkState()
 
+      const effectiveFileName = initRes.fileName || task.fileName
+      if (effectiveFileName !== task.fileName) {
+        commit('UPDATE_TASK', { id: taskId, updates: { fileName: effectiveFileName } })
+      }
+      if (initRes.skipped) {
+        commit('UPDATE_TASK', { id: taskId, updates: { progress: 100, skipped: true } })
+        return
+      }
       if (initRes.finished) {
         commit('UPDATE_TASK', { id: taskId, updates: { progress: 100 } })
         return
@@ -283,9 +303,10 @@ export default {
 
       // Merge
       commit('UPDATE_TASK', { id: taskId, updates: { progress: 98 } })
+      const latestBeforeMerge = state.tasks.find(t => t.id === taskId)
       await chunkUploadMerge({
         fileHash,
-        fileName: task.fileName,
+        fileName: latestBeforeMerge?.fileName || effectiveFileName,
         fileSize: task.fileSize,
         parentId: task.parentId,
         totalChunks,

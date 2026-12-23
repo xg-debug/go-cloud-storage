@@ -16,7 +16,7 @@
         </div>
         <div class="file-details">
           <div class="file-name">{{ fileInfo.name }}</div>
-          <div class="file-size">{{ formatSize(fileInfo.size) }}</div>
+          <div class="file-size">{{ fileInfo.fileType === 'folder' || fileInfo.isDir ? '文件夹' : formatSize(fileInfo.size) }}</div>
         </div>
       </div>
 
@@ -60,7 +60,8 @@ import {
   VideoCamera,
   Headset,
   Document,
-  Files
+  Files,
+  Folder
 } from '@element-plus/icons-vue'
 import { createShare } from '@/api/share'
 import { formatSize } from '@/utils/format'
@@ -109,6 +110,7 @@ watch(visible, (val) => {
 // 获取文件图标
 const getFileIcon = (type) => {
   const iconMap = {
+    folder: Folder,
     image: Picture,
     video: VideoCamera,
     audio: Headset,
@@ -120,6 +122,7 @@ const getFileIcon = (type) => {
 // 获取文件图标颜色
 const getFileIconColor = (type) => {
   const colorMap = {
+    folder: '#F59E0B',
     image: '#f59e0b',
     video: '#ef4444',
     audio: '#8b5cf6',

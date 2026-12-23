@@ -208,3 +208,57 @@ test('cancelAll waits for known chunk upload cleanup before logout continues', a
   await cancelAll
   assert.equal(done, true)
 })
+
+test('upload adopts server-renamed fileName on conflictStrategy rename', async () => {
+  let mergedName = ''
+  const uploadModule = loadUploadModule({
+    sha256File: async () => 'hash-ren',
+    chunkUploadInit: async (payload) => {
+      assert.equal(payload.conflictStrategy, 'rename')
+      return { finished: false, fileName: 'report (1).pdf', uploadedChunks: [] }
+    },
+    chunkUploadSign: async () => ({ url: 'https://objects.test/part' }),
+    uploadChunkDirect: async () => 'etag',
+    chunkUploadConfirm: async () => {},
+    chunkUploadMerge: async (payload) => { mergedName = payload.fileName },
+    chunkUploadCancel: async () => {}
+  })
+  const { state, context } = createHarness(uploadModule)
+  await uploadModule.actions.addToQueue(context, {
+    files: [{ file: makeFile(1024, 'report.pdf'), parentId: 'root', conflictStrategy: 'rename' }],
+    parentId: 'root',
+    conflictStrategy: 'rename'
+  })
+  await eventually(() => {
+    assert.equal(state.tasks[0].status, 'completed')
+  })
+  assert.equal(state.tasks[0].fileName, 'report (1).pdf')
+  assert.equal(mergedName, 'report (1).pdf')
+})
+
+test('upload marks task skipped without uploading chunks when server skips duplicate', async () => {
+  let signed = 0
+  const uploadModule = loadUploadModule({
+    sha256File: async () => 'hash-skip',
+    chunkUploadInit: async (payload) => {
+      assert.equal(payload.conflictStrategy, 'skip')
+      return { finished: true, skipped: true, fileName: 'dup.pdf' }
+    },
+    chunkUploadSign: async () => { signed++; return { url: 'https://objects.test/part' } },
+    uploadChunkDirect: async () => 'etag',
+    chunkUploadConfirm: async () => {},
+    chunkUploadMerge: async () => {},
+    chunkUploadCancel: async () => {}
+  })
+  const { state, context } = createHarness(uploadModule)
+  await uploadModule.actions.addToQueue(context, {
+    files: [makeFile(1024, 'dup.pdf')],
+    parentId: 'root',
+    conflictStrategy: 'skip'
+  })
+  await eventually(() => {
+    assert.equal(state.tasks[0].status, 'completed')
+  })
+  assert.equal(state.tasks[0].skipped, true)
+  assert.equal(signed, 0)
+})

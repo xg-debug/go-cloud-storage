@@ -125,6 +125,56 @@ func (c *FileController) Delete(ctx *gin.Context) {
 	utils.Success(ctx, gin.H{"message": "删除成功"})
 }
 
+func (c *FileController) BatchDelete(ctx *gin.Context) {
+	var req struct {
+		FileIDs []string `json:"fileIds" binding:"required"`
+	}
+	if err := ctx.ShouldBindJSON(&req); err != nil {
+		utils.Fail(ctx, http.StatusBadRequest, "参数错误")
+		return
+	}
+	result, err := c.fileService.BatchDelete(ctx.GetInt("userId"), req.FileIDs)
+	if err != nil {
+		utils.Fail(ctx, http.StatusBadRequest, err.Error())
+		return
+	}
+	utils.Success(ctx, result)
+}
+
+func (c *FileController) BatchMove(ctx *gin.Context) {
+	var req struct {
+		FileIDs        []string `json:"fileIds" binding:"required"`
+		TargetFolderID string   `json:"targetFolderId"`
+	}
+	if err := ctx.ShouldBindJSON(&req); err != nil {
+		utils.Fail(ctx, http.StatusBadRequest, "参数错误")
+		return
+	}
+	result, err := c.fileService.BatchMove(ctx.Request.Context(), ctx.GetInt("userId"), req.FileIDs, req.TargetFolderID)
+	if err != nil {
+		utils.Fail(ctx, http.StatusBadRequest, err.Error())
+		return
+	}
+	utils.Success(ctx, result)
+}
+
+func (c *FileController) EnsureFolderPath(ctx *gin.Context) {
+	var req struct {
+		ParentID     string `json:"parentId"`
+		RelativePath string `json:"relativePath" binding:"required"`
+	}
+	if err := ctx.ShouldBindJSON(&req); err != nil {
+		utils.Fail(ctx, http.StatusBadRequest, "参数错误")
+		return
+	}
+	folderID, createdCount, err := c.fileService.EnsureFolderPath(ctx.Request.Context(), ctx.GetInt("userId"), req.ParentID, req.RelativePath)
+	if err != nil {
+		utils.Fail(ctx, http.StatusBadRequest, err.Error())
+		return
+	}
+	utils.Success(ctx, gin.H{"folderId": folderID, "createdCount": createdCount})
+}
+
 func (c *FileController) GetRecentFiles(ctx *gin.Context) {
 	timeRange := ctx.Query("timeRange")
 	userId := ctx.GetInt("userId")

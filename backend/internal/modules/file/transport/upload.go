@@ -29,12 +29,13 @@ func NewUploadController(upload application.UploadApplication, cfg *config.Confi
 }
 
 type chunkUploadInitRequest struct {
-	FileName    string `json:"fileName" binding:"required"`
-	FileHash    string `json:"fileHash" binding:"required"`
-	FileSize    int64  `json:"fileSize" binding:"required"`
-	ParentID    string `json:"parentId"`
-	ChunkSize   int64  `json:"chunkSize"`
-	TotalChunks int    `json:"totalChunks"`
+	FileName         string `json:"fileName" binding:"required"`
+	FileHash         string `json:"fileHash" binding:"required"`
+	FileSize         int64  `json:"fileSize" binding:"required"`
+	ParentID         string `json:"parentId"`
+	ChunkSize        int64  `json:"chunkSize"`
+	TotalChunks      int    `json:"totalChunks"`
+	ConflictStrategy string `json:"conflictStrategy"`
 }
 
 type chunkUploadMergeRequest struct {
@@ -130,13 +131,14 @@ func (c *UploadController) ChunkUploadInit(ctx *gin.Context) {
 	}
 
 	result, err := c.upload.InitChunkUpload(ctx.Request.Context(), application.InitChunkUploadInput{
-		UserID:      ctx.GetInt("userId"),
-		FileName:    req.FileName,
-		FileHash:    req.FileHash,
-		ParentID:    req.ParentID,
-		FileSize:    req.FileSize,
-		ChunkSize:   req.ChunkSize,
-		TotalChunks: req.TotalChunks,
+		UserID:           ctx.GetInt("userId"),
+		FileName:         req.FileName,
+		FileHash:         req.FileHash,
+		ParentID:         req.ParentID,
+		FileSize:         req.FileSize,
+		ChunkSize:        req.ChunkSize,
+		TotalChunks:      req.TotalChunks,
+		ConflictStrategy: req.ConflictStrategy,
 	})
 	if err != nil {
 		slog.Error("初始化上传失败", "error", err)

@@ -617,10 +617,10 @@ func (r *fileRepo) IsSubFolder(ctx context.Context, userId int, sourceId, target
 			UNION ALL
 			SELECT f.id FROM file f
 			INNER JOIN descendants d ON f.parent_id = d.id
-			WHERE f.is_deleted = 0
+			WHERE f.user_id = ? AND f.is_deleted = 0
 		)
 		SELECT COUNT(*) FROM descendants WHERE id = ?
-	`, sourceId, userId, targetId).Scan(&count).Error
+	`, sourceId, userId, userId, targetId).Scan(&count).Error
 
 	if err != nil {
 		return false, err

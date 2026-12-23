@@ -167,11 +167,83 @@ func (c *ShareController) AccessShare(ctx *gin.Context) {
 	utils.Success(ctx, shareInfo)
 }
 
-// DownloadSharedFile 下载分享的文件
+var userFacingShareErrors = map[string]struct{}{
+	"无权访问该目录":   {},
+	"无权访问该文件":   {},
+	"文件不存在":     {},
+	"目录不存在":     {},
+	"该分享不是文件夹":  {},
+	"请指定要预览的文件": {},
+	"请选择要下载的文件": {},
+}
+
+func safeShareErrorMessage(err error, fallback string) string {
+	if errors.Is(err, application.ErrExtractCodeWrong) ||
+		errors.Is(err, application.ErrShareExpired) ||
+		errors.Is(err, application.ErrShareNotFound) {
+		return err.Error()
+	}
+	if _, ok := userFacingShareErrors[err.Error()]; ok {
+		return err.Error()
+	}
+	slog.Warn("share request failed with unexpected error", "error", err)
+	return fallback
+}
+
+// ListSharedFolder 浏览文件夹分享中的子目录（强制校验子树边界）
+func (c *ShareController) ListSharedFolder(ctx *gin.Context) {
+	shareToken := ctx.Param("token")
+	extractionCode := ctx.Query("code")
+	folderID := ctx.Query("folderId")
+	page, _ := strconv.Atoi(ctx.DefaultQuery("page", "1"))
+	pageSize, _ := strconv.Atoi(ctx.DefaultQuery("pageSize", "100"))
+	clientIP := ctx.ClientIP()
+
+	if c.bruteProtector.IsLocked(shareToken, clientIP) {
+		utils.Fail(ctx, 429, "尝试次数过多，请15分钟后再试")
+		return
+	}
+	listing, err := c.shareService.ListSharedFolder(shareToken, extractionCode, folderID, page, pageSize)
+	if err != nil {
+		if errors.Is(err, application.ErrExtractCodeWrong) {
+			c.bruteProtector.RecordFailed(shareToken, clientIP)
+		}
+		utils.Fail(ctx, 400, safeShareErrorMessage(err, "加载目录失败"))
+		return
+	}
+	c.bruteProtector.Reset(shareToken, clientIP)
+	utils.Success(ctx, listing)
+}
+
+// PreviewSharedFile 获取文件夹分享内单个文件的临时预览 URL
+func (c *ShareController) PreviewSharedFile(ctx *gin.Context) {
+	shareToken := ctx.Param("token")
+	extractionCode := ctx.Query("code")
+	fileID := ctx.Query("fileId")
+	clientIP := ctx.ClientIP()
+
+	if c.bruteProtector.IsLocked(shareToken, clientIP) {
+		utils.Fail(ctx, 429, "尝试次数过多，请15分钟后再试")
+		return
+	}
+	preview, err := c.shareService.PreviewSharedFile(shareToken, extractionCode, fileID)
+	if err != nil {
+		if errors.Is(err, application.ErrExtractCodeWrong) {
+			c.bruteProtector.RecordFailed(shareToken, clientIP)
+		}
+		utils.Fail(ctx, 400, safeShareErrorMessage(err, "预览文件失败"))
+		return
+	}
+	c.bruteProtector.Reset(shareToken, clientIP)
+	utils.Success(ctx, preview)
+}
+
+// DownloadSharedFile 下载分享的文件（文件夹分享需传 fileId）
 // 与 AccessShare 使用同一套暴力破解防护：提取码错误 5 次后按 token+IP 锁定 15 分钟
 func (c *ShareController) DownloadSharedFile(ctx *gin.Context) {
 	shareToken := ctx.Param("token")
 	extractionCode := ctx.Query("code")
+	fileID := ctx.Query("fileId")
 	clientIP := ctx.ClientIP()
 
 	if c.bruteProtector.IsLocked(shareToken, clientIP) {
@@ -180,7 +252,7 @@ func (c *ShareController) DownloadSharedFile(ctx *gin.Context) {
 		return
 	}
 
-	downloadURL, err := c.shareService.DownloadSharedFile(shareToken, extractionCode)
+	downloadURL, err := c.shareService.DownloadSharedFile(shareToken, extractionCode, fileID)
 	if err != nil {
 		if errors.Is(err, application.ErrExtractCodeWrong) {
 			if locked := c.bruteProtector.RecordFailed(shareToken, clientIP); locked {

@@ -124,6 +124,33 @@ export const moveFile = (data) => {
     })
 }
 
+// 批量删除（移至回收站）
+export const batchDeleteFiles = (fileIds) => {
+    return request({
+        url: '/file/batch-delete',
+        method: 'post',
+        data: { fileIds }
+    })
+}
+
+// 批量移动
+export const batchMoveFiles = (fileIds, targetFolderId) => {
+    return request({
+        url: '/file/batch-move',
+        method: 'post',
+        data: { fileIds, targetFolderId }
+    })
+}
+
+// 幂等创建上传所需的嵌套文件夹路径
+export const ensureFolderPath = (parentId, relativePath) => {
+    return request({
+        url: '/file/ensure-folder-path',
+        method: 'post',
+        data: { parentId, relativePath }
+    })
+}
+
 
 /**
  * 标准上传文件(使用FormData)

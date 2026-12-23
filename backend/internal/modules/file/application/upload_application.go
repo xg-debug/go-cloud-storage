@@ -278,13 +278,27 @@ func (s *uploadApplication) InitChunkUpload(ctx context.Context, input InitChunk
 	if err := validateFileName(fileName); err != nil {
 		return nil, err
 	}
+	strategy, err := normalizeConflictStrategy(input.ConflictStrategy)
+	if err != nil {
+		return nil, err
+	}
 	if err := s.ensureTargetFolder(ctx, input.UserID, input.ParentID); err != nil {
 		return nil, err
 	}
 	if exists, err := s.files.CheckDuplicateName(ctx, input.UserID, input.ParentID, fileName); err != nil {
 		return nil, err
 	} else if exists {
-		return nil, errors.New("该目录下已有同名的文件")
+		switch strategy {
+		case ConflictSkip:
+			return &InitChunkUploadResult{Finished: true, Skipped: true, FileName: fileName}, nil
+		case ConflictRename:
+			fileName, err = s.resolveUniqueFileName(ctx, input.UserID, input.ParentID, fileName)
+			if err != nil {
+				return nil, err
+			}
+		default:
+			return nil, errors.New("该目录下已有同名的文件")
+		}
 	}
 
 	chunkSize := input.ChunkSize
@@ -323,7 +337,7 @@ func (s *uploadApplication) InitChunkUpload(ctx context.Context, input InitChunk
 			return nil, err
 		}
 		s.publishFileUploaded(ctx, file)
-		return &InitChunkUploadResult{Finished: true, File: file, URL: file.FileURL}, nil
+		return &InitChunkUploadResult{Finished: true, FileName: fileName, File: file, URL: file.FileURL}, nil
 	}
 
 	remaining, err := s.quotas.GetAvailableSpace(ctx, input.UserID)
@@ -404,12 +418,46 @@ func (s *uploadApplication) InitChunkUpload(ctx context.Context, input InitChunk
 	uploaded := uploadedChunkIndexes(session.Parts)
 	return &InitChunkUploadResult{
 		Finished:       false,
+		FileName:       fileName,
 		FileHash:       input.FileHash,
 		UploadID:       session.UploadID,
 		UploadedChunks: uploaded,
 		ChunkSize:      chunkSize,
 		TotalChunks:    totalChunks,
 	}, nil
+}
+
+func normalizeConflictStrategy(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", ConflictFail:
+		return ConflictFail, nil
+	case ConflictRename:
+		return ConflictRename, nil
+	case ConflictSkip:
+		return ConflictSkip, nil
+	default:
+		return "", errors.New("不支持的同名文件处理策略")
+	}
+}
+
+func (s *uploadApplication) resolveUniqueFileName(ctx context.Context, userID int, parentID, fileName string) (string, error) {
+	ext := filepath.Ext(fileName)
+	base := strings.TrimSuffix(fileName, ext)
+	if base == "" {
+		base = fileName
+		ext = ""
+	}
+	for i := 1; i <= 100; i++ {
+		candidate := fmt.Sprintf("%s (%d)%s", base, i, ext)
+		exists, err := s.files.CheckDuplicateName(ctx, userID, parentID, candidate)
+		if err != nil {
+			return "", err
+		}
+		if !exists {
+			return candidate, nil
+		}
+	}
+	return "", errors.New("同名文件数量过多，请手动重命名后再上传")
 }
 
 func (s *uploadApplication) UploadChunk(ctx context.Context, userID int, fileHash string, chunkIndex int, r io.Reader, chunkSize int64, expectedChunkHash string) error {
@@ -489,8 +537,12 @@ func (s *uploadApplication) MergeChunks(ctx context.Context, userID int, fileHas
 		_ = s.sessions.Delete(cleanupContext(ctx), userID, fileHash, session.UploadID)
 		return nil, errors.New("上传任务已过期，请重新初始化")
 	}
-	if session.FileName != "" && session.FileName != fileName {
-		return nil, errors.New("文件名与上传会话不一致")
+	if session.FileName != "" {
+		if fileName == "" {
+			fileName = session.FileName
+		} else if session.FileName != fileName {
+			return nil, errors.New("文件名与上传会话不一致")
+		}
 	}
 	if session.ParentID != parentID {
 		return nil, errors.New("父目录与上传会话不一致")

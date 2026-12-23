@@ -52,11 +52,37 @@ export const accessShare = (token, code) => {
     })
 }
 
-// 下载分享文件（公开接口）
-export const downloadSharedFile = (token, code) => {
+// 浏览文件夹分享中的目录内容（公开接口）
+export const listSharedFolder = (token, code, folderId = '', page = 1, pageSize = 100) => {
+    const params = { page, pageSize }
+    if (code) params.code = code
+    if (folderId) params.folderId = folderId
+    return request({
+        url: `/s/${token}/files`,
+        method: 'get',
+        params
+    })
+}
+
+// 预览文件夹分享中的单个文件（公开接口）
+export const previewSharedFile = (token, code, fileId) => {
+    const params = { fileId }
+    if (code) params.code = code
+    return request({
+        url: `/s/${token}/preview`,
+        method: 'get',
+        params
+    })
+}
+
+// 下载分享文件（公开接口；文件夹分享需传 fileId）
+export const downloadSharedFile = (token, code, fileId = '') => {
+    const params = {}
+    if (code) params.code = code
+    if (fileId) params.fileId = fileId
     return request({
         url: `/s/${token}/download`,
         method: 'get',
-        params: { code }
+        params
     })
 }
